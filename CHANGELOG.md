@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/devxdh/memflush/compare/v0.3.0...v0.4.0) (2026-12-29)
+
+
+### Features
+
+* add mfl init/start/stop commands and fix singular req plural ([9300007](https://github.com/devxdh/memflush/commit/930000762c857948675fdceaa782349539c62d69))
+
 ## [0.3.0](https://github.com/devxdh/memflush/compare/v0.2.0...v0.3.0) (2026-12-29)
 
 
