@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/devxdh/memflush/compare/v0.2.0...v0.3.0) (2026-12-29)
+
+
+### Features
+
+* rename binary to mfl, polish setup UX, and fix proxy/mask bugs ([2cfc94b](https://github.com/devxdh/memflush/commit/2cfc94bd3d6b448c5bfa58dd818109229328958e))
+
 ## [0.2.0](https://github.com/devxdh/memflush/compare/v0.1.0...v0.2.0) (2026-12-29)
 
 ### Features
