@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Render crisp, mobile-readable Ghostty (Vesper Obsidian) demo assets for memflush (mfl).
+"""Render silky-smooth, high-quality terminal demo assets for memflush (mfl).
 
 Produces:
-  - assets/demo/mfl-demo.mp4         (1280x800, 30 FPS, H.264 yuv420p, +faststart, < 1 MB)
-  - assets/demo/mfl-demo.gif         (1280x800, 15 FPS, two-pass ffmpeg palette, loop=0, < 1.5 MB)
-  - assets/demo/mfl-demo-poster.png  (1280x800 lossless PNG of the final completed screen)
+  - assets/demo/mfl-demo.mp4         (1280x800, 60 FPS, H.264 crf 16, yuv420p, +faststart)
+  - assets/demo/mfl-demo.gif         (1280x800, 30 FPS, 256-color two-pass ffmpeg palette, loop=0)
+  - assets/demo/mfl-demo-poster.png  (1280x800 lossless PNG of the final completed frame)
 
 Requires Pillow and ffmpeg on PATH.
 """
@@ -32,7 +32,7 @@ F_MED = ImageFont.truetype(str(FONT_DIR / "JetBrainsMono-Medium.ttf"), FONT_SIZE
 F_BOLD = ImageFont.truetype(str(FONT_DIR / "JetBrainsMono-Bold.ttf"), FONT_SIZE)
 F_TITLE = ImageFont.truetype(str(FONT_DIR / "JetBrainsMono-Medium.ttf"), TITLE_SIZE)
 
-# Exact Ghostty Vesper Obsidian palette (~/.config/ghostty/config)
+# Clean dark Vesper Obsidian palette
 BG = (12, 12, 14)            # #0c0c0e
 BG_BAR = (20, 20, 24)        # #141418
 BORDER = (46, 46, 56)        # subtle window frame
@@ -43,18 +43,16 @@ MUTED = (82, 82, 94)         # #52525e
 RED = (255, 107, 139)        # #ff6b8b
 GREEN = (166, 226, 46)       # #a6e22e
 GREEN_B = (184, 242, 77)     # #b8f24d
-AMBER = (255, 203, 107)      # #ffcb6b
 PEACH = (255, 199, 153)      # #ffc799
 BLUE = (112, 176, 255)       # #70b0ff
 CYAN = (86, 226, 198)        # #56e2c6
 
-# 16:10 canvas with generous padding and large readable typography
 W, H = 1280, 800
 BAR_H = 52
 PAD_X = 44
 PAD_TOP = 30
 LINE_H = 33
-FPS = 30
+FPS = 60
 
 Span = tuple[str, tuple[int, int, int], str]
 Line = list[Span]
@@ -76,11 +74,11 @@ def build_base() -> Image.Image:
     d.rectangle((0, 0, W - 1, H - 1), outline=BORDER, width=2)
 
     cy = BAR_H // 2
-    for i, col in enumerate((RED, AMBER, GREEN)):
+    for i, col in enumerate((RED, (255, 203, 107), GREEN)):
         cx = 28 + i * 24
         d.ellipse((cx - 7, cy - 7, cx + 7, cy + 7), fill=col)
 
-    title = "ghostty | memflush v0.3.0"
+    title = "memflush v0.3.0"
     tw = d.textlength(title, font=F_TITLE)
     d.text(((W - tw) / 2, cy - TITLE_SIZE * 0.62), title, font=F_TITLE, fill=DIM)
 
@@ -116,61 +114,58 @@ def measure(spans: Line) -> float:
 
 
 def build_frames() -> list[Image.Image]:
-    """Build exact 30 FPS timeline (~6.6s total, zero blank first frame)."""
+    """Build smooth 60 FPS timeline (~10.7s total) with 1-char-at-a-time typing."""
     frames: list[Image.Image] = []
     lines: list[Line] = []
     prompt: Line = [("memflush ", BLUE, "bold"), ("git:(main) ", PEACH, "reg"), ("$ ", GREEN, "bold")]
 
-    def hold(img: Image.Image, n_frames: int) -> None:
-        for _ in range(n_frames):
+    def hold(img: Image.Image, seconds: float) -> None:
+        n = max(1, round(seconds * FPS))
+        for _ in range(n):
             frames.append(img)
 
-    # Frame 1 MUST already show the terminal prompt and command (never blank).
+    def type_smooth(cmd: str, start_prefix: str = "", frames_per_char: int = 2) -> None:
+        """Reveal exactly 1 character per step so typing looks completely smooth."""
+        row_idx = len(lines)
+        start_idx = len(start_prefix)
+        for i in range(start_idx, len(cmd) + 1):
+            shown = cmd[:i]
+            cur = prompt + [(shown, WHITE, "med")]
+            img = render_lines(lines + [cur], cursor=(row_idx, PAD_X + measure(cur)))
+            for _ in range(frames_per_char):
+                frames.append(img)
+        lines.append(prompt + [(cmd, WHITE, "med")])
+
+    # Frame 1 already displays the prompt and command start (never a blank box).
     cmd1 = 'opencode --standalone -p "explain src/proxy.rs in 2 lines"'
     start_shown = "opencode "
     cur0 = prompt + [(start_shown, WHITE, "med")]
-    hold(render_lines([cur0], cursor=(0, PAD_X + measure(cur0))), 6)  # 0.20s
+    hold(render_lines([cur0], cursor=(0, PAD_X + measure(cur0))), 0.28)
 
-    # Fast snappy chunked reveal for the rest of cmd1 (~0.70s total, ~17ms/char feel).
-    rest1 = cmd1[len(start_shown):]
-    step = 3
-    for end in range(step, len(rest1) + step, step):
-        shown = start_shown + rest1[:end]
-        cur = prompt + [(shown, WHITE, "med")]
-        hold(render_lines([cur], cursor=(0, PAD_X + measure(cur))), 1)
+    # Smooth 1-character typing (2 frames/char @ 60 FPS = 33.3ms/char = 30 chars/sec).
+    type_smooth(cmd1, start_prefix=start_shown, frames_per_char=2)
+    hold(render_lines(lines), 0.38)  # natural beat after Enter
 
-    lines.append(prompt + [(cmd1, WHITE, "med")])
-    hold(render_lines(lines), 10)  # 0.33s after pressing Enter
-
-    # OpenCode output appears quickly (~0.57s total).
-    model_line: Line = [
+    # Clean OpenCode response streaming in smoothly.
+    lines.append([
         ("  model  ", DIM, "reg"),
         ("memflush/openai/gpt-oss-20b ", CYAN, "reg"),
         ("(groq via :8787)", DIM, "reg"),
-    ]
-    lines.append(model_line)
-    hold(render_lines(lines), 7)  # 0.23s
+    ])
+    hold(render_lines(lines), 0.26)
     lines.append([])
     lines.append([("  Loopback HTTP/1.1 proxy with route, method, and 32 MiB guards.", FG, "reg")])
-    hold(render_lines(lines), 5)  # 0.17s
+    hold(render_lines(lines), 0.24)
     lines.append([("  Streams SSE live, reads head+tail usage, fail-opens on bad JSON.", FG, "reg")])
     lines.append([])
-    hold(render_lines(lines), 24)  # 0.80s pause before stats command
+    hold(render_lines(lines), 1.40)  # calm pause so viewers can read the response
 
-    # Run `mfl stats --rate groq` snappily (~0.60s).
+    # Type `mfl stats --rate groq` smoothly 1 character at a time.
     cmd2 = "mfl stats --rate groq"
-    row_idx = len(lines)
-    for end in range(2, len(cmd2) + 2, 2):
-        shown = cmd2[:end]
-        cur = prompt + [(shown, WHITE, "med")]
-        hold(render_lines(lines + [cur], cursor=(row_idx, PAD_X + measure(cur))), 1)
-    cur_end = prompt + [(cmd2, WHITE, "med")]
-    hold(render_lines(lines + [cur_end], cursor=(row_idx, PAD_X + measure(cur_end))), 6)
+    type_smooth(cmd2, frames_per_char=2)
+    hold(render_lines(lines), 0.35)  # natural beat after Enter
 
-    lines.append(prompt + [(cmd2, WHITE, "med")])
-    hold(render_lines(lines), 8)  # 0.27s before table snaps in
-
-    # Render the full stats table immediately (no slow line-by-line crawl).
+    # Print the stats table in crisp, steady rhythm (fast and smooth).
     rule = "-" * 68
     stats_lines: list[Line] = [
         [("memflush v0.3.0 | proxy summary", CYAN, "bold")],
@@ -187,11 +182,12 @@ def build_frames() -> list[Image.Image]:
         [(rule, MUTED, "reg")],
         [("  Live proxy ", CYAN, "reg"), ("sessions=1  cliff=55000  cooldown=30t  fail_opens=0", FG, "reg")],
     ]
-    lines.extend(stats_lines)
-    final_img = render_lines(lines)
-    # Hold the completed stats screen for 3.0s (90 frames @ 30 FPS).
-    hold(final_img, 90)
+    for ln in stats_lines:
+        lines.append(ln)
+        hold(render_lines(lines), 0.065)
 
+    # Generous 3.8s hold on the final completed screen.
+    hold(render_lines(lines), 3.80)
     return frames
 
 
@@ -205,7 +201,7 @@ def main() -> None:
 
     tmp_dir = Path(tempfile.mkdtemp(prefix="mfl-demo-frames-"))
     try:
-        # Deduplicate saves by caching identical consecutive image objects.
+        # Hardlink consecutive duplicate frames so saving 600+ frames is instant.
         last_img = None
         last_path = None
         for idx, im in enumerate(frames):
@@ -219,7 +215,7 @@ def main() -> None:
 
         pattern = str(tmp_dir / "frame_%04d.png")
 
-        # 1. Crisp 30 FPS H.264 MP4 (< 1 MB)
+        # 1. High-quality 60 FPS H.264 MP4
         subprocess.run(
             [
                 "ffmpeg",
@@ -235,7 +231,7 @@ def main() -> None:
                 "-preset",
                 "slow",
                 "-crf",
-                "22",
+                "16",
                 "-pix_fmt",
                 "yuv420p",
                 "-movflags",
@@ -245,7 +241,7 @@ def main() -> None:
             check=True,
         )
 
-        # 2. Two-pass 15 FPS palette GIF (< 1.5 MB, loop=0)
+        # 2. Silky-smooth 30 FPS two-pass 256-color palette GIF (zero chunking)
         palette = str(tmp_dir / "palette.png")
         subprocess.run(
             [
@@ -258,7 +254,7 @@ def main() -> None:
                 "-i",
                 pattern,
                 "-vf",
-                "fps=15,palettegen=max_colors=64:stats_mode=diff",
+                "fps=30,palettegen=max_colors=256:stats_mode=diff",
                 palette,
             ],
             check=True,
@@ -276,7 +272,7 @@ def main() -> None:
                 "-i",
                 palette,
                 "-lavfi",
-                "fps=15 [x]; [x][1:v] paletteuse=dither=none:diff_mode=rectangle",
+                "fps=30 [x]; [x][1:v] paletteuse=dither=none:diff_mode=rectangle",
                 "-loop",
                 "0",
                 str(OUT_GIF),
