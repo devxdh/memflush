@@ -225,12 +225,7 @@ impl MaskCore {
         }
     }
 
-    pub fn record_usage(
-        &self,
-        session_key: &str,
-        prompt_tok: usize,
-        cached_tok: usize,
-    ) {
+    pub fn record_usage(&self, session_key: &str, prompt_tok: usize, cached_tok: usize) {
         if session_key.is_empty() || prompt_tok == 0 {
             return;
         }
@@ -278,19 +273,13 @@ impl MaskCore {
         format!("{}:{}", provider.as_str(), &digest[..20])
     }
 
-    fn state_path(
-        &self,
-        key: &str,
-    ) -> Option<PathBuf> {
+    fn state_path(&self, key: &str) -> Option<PathBuf> {
         let dir = self.cfg.state_dir.as_ref()?;
         let digest = sha256_hex(key.as_bytes());
         Some(dir.join(format!("{}.json", &digest[..24])))
     }
 
-    fn load_session_from_disk(
-        &self,
-        key: &str,
-    ) -> Option<SessionState> {
+    fn load_session_from_disk(&self, key: &str) -> Option<SessionState> {
         let p = self.state_path(key)?;
         let raw = std::fs::read_to_string(&p).ok()?;
         let st: SessionState = serde_json::from_str(&raw).ok()?;
@@ -301,11 +290,7 @@ impl MaskCore {
         Some(st)
     }
 
-    fn save_session(
-        &self,
-        key: &str,
-        st: &SessionState,
-    ) {
+    fn save_session(&self, key: &str, st: &SessionState) {
         let Some(p) = self.state_path(key) else {
             return;
         };
@@ -321,10 +306,7 @@ impl MaskCore {
         }
     }
 
-    fn active_rate_card(
-        &self,
-        provider: ProviderKind,
-    ) -> RateCard {
+    fn active_rate_card(&self, provider: ProviderKind) -> RateCard {
         match provider {
             ProviderKind::Anthropic => rate_card("claude_sonnet"),
             ProviderKind::OpenAi => {
@@ -338,11 +320,7 @@ impl MaskCore {
         }
     }
 
-    fn horizon(
-        &self,
-        turn_num: usize,
-        evictions: usize,
-    ) -> usize {
+    fn horizon(&self, turn_num: usize, evictions: usize) -> usize {
         if evictions == 0 && turn_num < 30 {
             (turn_num / 2).clamp(6, 12)
         } else {
@@ -354,10 +332,7 @@ impl MaskCore {
         (self.cfg.cliff_tokens / 3).clamp(3_000, 15_000)
     }
 
-    fn in_cooldown(
-        &self,
-        st: &SessionState,
-    ) -> bool {
+    fn in_cooldown(&self, st: &SessionState) -> bool {
         self.cfg.flush_cooldown_turns > 0
             && st.last_flush_turn > 0
             && st.turn_count.saturating_sub(st.last_flush_turn) < self.cfg.flush_cooldown_turns
@@ -1222,10 +1197,7 @@ fn safe_json_obj(raw: &Value) -> Map<String, Value> {
     }
 }
 
-fn first_str<'a>(
-    map: &'a Map<String, Value>,
-    keys: &[&str],
-) -> Option<&'a str> {
+fn first_str<'a>(map: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
     for k in keys {
         if let Some(s) = map.get(*k).and_then(Value::as_str)
             && !s.is_empty()
@@ -1236,18 +1208,11 @@ fn first_str<'a>(
     None
 }
 
-fn truncate_chars(
-    s: &str,
-    max_chars: usize,
-) -> String {
+fn truncate_chars(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
 }
 
-fn compact_diff_summary(
-    target: &str,
-    repl: &str,
-    max_chars: usize,
-) -> String {
+fn compact_diff_summary(target: &str, repl: &str, max_chars: usize) -> String {
     let t_lines: Vec<&str> = target
         .lines()
         .map(str::trim)
@@ -1287,10 +1252,7 @@ fn compact_diff_summary(
     truncate_chars(&summary, max_chars)
 }
 
-fn extract_syms(
-    text: &str,
-    limit: usize,
-) -> Vec<String> {
+fn extract_syms(text: &str, limit: usize) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for line in text.lines() {
@@ -1347,10 +1309,7 @@ fn extract_syms(
     out
 }
 
-pub fn stub_edit_args(
-    name: &str,
-    args: &Map<String, Value>,
-) -> Value {
+pub fn stub_edit_args(name: &str, args: &Map<String, Value>) -> Value {
     let path = first_str(args, &["Path", "TargetFile", "path", "file_path"]).unwrap_or("?");
     if name == "write_file" {
         let content = first_str(args, &["Content", "content"]).unwrap_or("");
@@ -1405,11 +1364,7 @@ pub fn stub_edit_args(
     })
 }
 
-pub fn stub_tool_response(
-    name: &str,
-    args: &Map<String, Value>,
-    raw_text: &str,
-) -> String {
+pub fn stub_tool_response(name: &str, args: &Map<String, Value>, raw_text: &str) -> String {
     let raw_b = serde_json::to_vec(&json!({ "output": raw_text }))
         .map(|b| b.len())
         .unwrap_or(raw_text.len());
@@ -1470,10 +1425,7 @@ pub fn stub_tool_response(
 }
 
 /// Extract normalized `(prompt_tok, cached_tok)` from JSON or SSE usage events.
-pub fn extract_usage(
-    provider: ProviderKind,
-    body_bytes: &[u8],
-) -> (usize, usize) {
+pub fn extract_usage(provider: ProviderKind, body_bytes: &[u8]) -> (usize, usize) {
     let text = String::from_utf8_lossy(body_bytes);
     let trimmed = text.trim();
     let mut candidates: Vec<Value> = Vec::new();
@@ -1546,10 +1498,7 @@ pub fn extract_usage(
     (prompt_tok, cached_tok)
 }
 
-fn find_header<'a>(
-    headers: &'a [(String, String)],
-    name: &str,
-) -> Option<&'a str> {
+fn find_header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
     headers
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(name))

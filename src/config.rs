@@ -58,10 +58,7 @@ impl Harness {
         }
     }
 
-    pub fn config_path(
-        self,
-        home: &Path,
-    ) -> PathBuf {
+    pub fn config_path(self, home: &Path) -> PathBuf {
         match self {
             Harness::Claude => home.join(".claude").join("settings.json"),
             Harness::Codex => home.join(".codex").join("config.toml"),
@@ -131,10 +128,7 @@ impl Upstream {
     }
 
     /// OpenAI-compatible base URL exposed by the local `memflush` proxy.
-    pub fn local_openai_base_url(
-        self,
-        host_url: &str,
-    ) -> String {
+    pub fn local_openai_base_url(self, host_url: &str) -> String {
         let base = host_url.trim_end_matches('/');
         match self {
             Upstream::OpenAi => format!("{base}/v1"),
@@ -145,10 +139,7 @@ impl Upstream {
     }
 
     /// Anthropic root base URL (Claude Code appends `/v1/messages` automatically).
-    pub fn local_anthropic_base_url(
-        self,
-        host_url: &str,
-    ) -> String {
+    pub fn local_anthropic_base_url(self, host_url: &str) -> String {
         host_url.trim_end_matches('/').to_string()
     }
 }
@@ -204,10 +195,7 @@ pub fn load_manifest(home: &Path) -> BackupManifest {
         .unwrap_or_default()
 }
 
-pub fn save_manifest(
-    home: &Path,
-    m: &BackupManifest,
-) -> Result<(), String> {
+pub fn save_manifest(home: &Path, m: &BackupManifest) -> Result<(), String> {
     let p = manifest_path(home);
     if let Some(parent) = p.parent() {
         std::fs::create_dir_all(parent)
@@ -254,10 +242,7 @@ pub fn backup_file(path: &Path) -> Result<Option<PathBuf>, String> {
     Ok(Some(bak))
 }
 
-pub fn atomic_write(
-    path: &Path,
-    data: &[u8],
-) -> Result<(), String> {
+pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
     }
@@ -446,10 +431,7 @@ pub fn patch_codex_config(
     Ok((doc.to_string(), notes))
 }
 
-pub fn unpatch_codex_config(
-    existing: &str,
-    provider_id: &str,
-) -> Result<String, String> {
+pub fn unpatch_codex_config(existing: &str, provider_id: &str) -> Result<String, String> {
     let mut doc: DocumentMut = existing
         .parse::<DocumentMut>()
         .map_err(|e| format!("parse Codex config.toml: {e}"))?;
@@ -518,10 +500,7 @@ pub fn patch_pi_models(
     ))
 }
 
-pub fn unpatch_pi_models(
-    existing: &str,
-    provider_id: &str,
-) -> Result<String, String> {
+pub fn unpatch_pi_models(existing: &str, provider_id: &str) -> Result<String, String> {
     let mut root: Value =
         serde_json::from_str(existing).map_err(|e| format!("parse pi models.json: {e}"))?;
     if let Some(providers) = root
@@ -602,10 +581,7 @@ pub fn patch_opencode_config(
     ))
 }
 
-pub fn unpatch_opencode_config(
-    existing: &str,
-    provider_id: &str,
-) -> Result<String, String> {
+pub fn unpatch_opencode_config(existing: &str, provider_id: &str) -> Result<String, String> {
     let mut root: Value =
         serde_json::from_str(existing).map_err(|e| format!("parse opencode.json: {e}"))?;
     if let Some(providers) = root
@@ -683,11 +659,7 @@ pub fn unpatch_hermes_config(existing: &str) -> String {
     strip_marked_block(existing, HERMES_BEGIN, HERMES_END)
 }
 
-fn strip_marked_block(
-    text: &str,
-    begin: &str,
-    end: &str,
-) -> String {
+fn strip_marked_block(text: &str, begin: &str, end: &str) -> String {
     let mut out = Vec::new();
     let mut skipping = false;
     for line in text.lines() {
@@ -791,10 +763,7 @@ pub fn patch_openclaw_config(
     ))
 }
 
-pub fn unpatch_openclaw_config(
-    existing: &str,
-    provider_id: &str,
-) -> Result<String, String> {
+pub fn unpatch_openclaw_config(existing: &str, provider_id: &str) -> Result<String, String> {
     let mut root: Value =
         serde_json::from_str(existing).map_err(|e| format!("parse openclaw.json: {e}"))?;
     if let Some(providers) = root

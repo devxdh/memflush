@@ -6,10 +6,22 @@ description = "Lightweight local HTTP proxy that caps coding-agent context growt
 license = "MIT"
 repository = "https://github.com/devxdh/memflush"
 homepage = "https://github.com/devxdh/memflush"
+readme = "README.md"
+keywords = ["cli", "proxy", "ai-agents", "prompt-cache", "llm"]
+categories = ["command-line-utilities", "development-tools", "network-programming"]
 
 [[bin]]
 name = "memflush"
 path = "src/main.rs"
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/memflush-{ target }.tar.gz"
+bin-dir = "{ bin }{ binary-ext }"
+pkg-fmt = "tgz"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/memflush-{ target }.zip"
+pkg-fmt = "zip"
 
 [dependencies]
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
@@ -23,4 +35,5 @@ ureq = { version = "3.6", default-features = false, features = ["rustls-no-provi
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+panic = "abort"
 strip = true

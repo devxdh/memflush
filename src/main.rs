@@ -4,9 +4,28 @@ use memflush::proxy::{
     DEFAULT_ANTHROPIC_UPSTREAM, DEFAULT_GROQ_UPSTREAM, DEFAULT_OPENAI_UPSTREAM,
     DEFAULT_OPENROUTER_UPSTREAM, ProxyServer, Upstreams, is_loopback_host,
 };
-use memflush::setup::{SetupArgs, run_doctor, run_service, run_setup, run_uninstall};
+use memflush::setup::{
+    SetupArgs, SmokeArgs, StatsArgs, run_doctor, run_service, run_setup, run_smoke, run_stats,
+    run_uninstall,
+};
+use memflush::stats::{default_stats_path, parse_rate_spec, parse_since_secs};
+use memflush::ui::did_you_mean;
 use std::path::PathBuf;
 use std::sync::Arc;
+
+const SUBCOMMANDS: &[&str] = &[
+    "serve",
+    "service",
+    "setup",
+    "smoke",
+    "stats",
+    "doctor",
+    "uninstall",
+    "version",
+    "help",
+];
+
+const HARNESS_NAMES: &[&str] = &["claude", "codex", "pi", "opencode", "hermes", "openclaw"];
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -19,6 +38,8 @@ fn main() {
         "serve" => cmd_serve(&args[1..]),
         "service" => cmd_service(&args[1..]),
         "setup" => cmd_setup(&args[1..]),
+        "smoke" => cmd_smoke(&args[1..]),
+        "stats" => cmd_stats(&args[1..]),
         "doctor" => cmd_doctor(&args[1..]),
         "uninstall" => cmd_uninstall(&args[1..]),
         "-v" | "--version" | "version" => {
@@ -29,9 +50,14 @@ fn main() {
             print_help();
             Ok(())
         }
-        other => Err(format!(
-            "unknown subcommand '{other}'. Run `memflush --help`."
-        )),
+        other => {
+            let hint = did_you_mean(other, SUBCOMMANDS)
+                .map(|m| format!(" Did you mean `memflush {m}`?"))
+                .unwrap_or_default();
+            Err(format!(
+                "unknown subcommand '{other}'.{hint} Run `memflush --help`."
+            ))
+        }
     };
 
     if let Err(err) = res {
@@ -44,12 +70,18 @@ fn print_help() {
     println!(
         "memflush {} - local HTTP proxy for API-key coding agents\n\n\
          Usage:\n  \
-           memflush serve [flags]            Start proxy on 127.0.0.1:8787\n  \
+           memflush setup [tool] [flags]     Detect and configure API-key coding agents\n  \
+           memflush smoke [provider] [flags] Run local proxy and live TLS/SSE smoke tests\n  \
+           memflush stats [flags]            View local payload/cache savings and export cards\n  \
+           memflush doctor [flags]           Check proxy health, env vars, and agent wiring\n  \
+           memflush serve [flags]            Start proxy in foreground on 127.0.0.1:8787\n  \
            memflush service <action> [flags] Manage background service (install|start|stop|status|uninstall)\n  \
-           memflush setup [tool] [flags]     Detect and configure API-key harnesses\n  \
-           memflush doctor [flags]           Check proxy health, env vars, and configs\n  \
-           memflush uninstall [tool]         Revert memflush changes cleanly\n  \
+           memflush uninstall [tool]         Revert memflush config changes cleanly\n  \
            memflush --version                Print version\n\n\
+         Quick start:\n  \
+           memflush setup --start            Start user service and configure detected agents\n  \
+           memflush smoke                    Test local proxy + any exported API key\n  \
+           memflush stats --card             Export a shareable PNG/SVG stats card\n\n\
          Supported tools: claude, codex, pi, opencode, hermes, openclaw\n\
          Wire routes:\n  \
            /v1/messages          Anthropic Messages API (masking + SSE)\n  \
@@ -60,11 +92,7 @@ fn print_help() {
     );
 }
 
-fn take_val(
-    args: &[String],
-    i: &mut usize,
-    flag: &str,
-) -> Result<String, String> {
+fn take_val(args: &[String], i: &mut usize, flag: &str) -> Result<String, String> {
     *i += 1;
     args.get(*i)
         .cloned()
@@ -75,6 +103,7 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
     let mut host = "127.0.0.1".to_string();
     let mut port: u16 = 8787;
     let mut allow_remote = false;
+    let mut no_stats = false;
     let mut cfg = MaskConfig::default();
     let mut upstreams = Upstreams::default();
 
@@ -122,6 +151,7 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
                 cfg.state_dir = Some(PathBuf::from(take_val(args, &mut i, "--state-dir")?))
             }
             "--bypass" => cfg.bypass = true,
+            "--no-stats" => no_stats = true,
             "--allow-remote" => allow_remote = true,
             "--anthropic-upstream" => {
                 upstreams.anthropic = take_val(args, &mut i, "--anthropic-upstream")?
@@ -135,7 +165,7 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
                 println!(
                     "Usage: memflush serve [--host 127.0.0.1] [--port 8787] [--cliff-tokens 55000] [--flush-cooldown-turns 30]\n  \
                      [--min-item-tokens 1500] [--cache-ttl 270] [--keep-recent 4] [--min-roi 1.15] [--rate-card NAME]\n  \
-                     [--state-dir DIR] [--bypass]\n  \
+                     [--state-dir DIR] [--bypass] [--no-stats]\n  \
                      [--anthropic-upstream {DEFAULT_ANTHROPIC_UPSTREAM}]\n  \
                      [--openai-upstream {DEFAULT_OPENAI_UPSTREAM}]\n  \
                      [--groq-upstream {DEFAULT_GROQ_UPSTREAM}]\n  \
@@ -154,7 +184,12 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         ));
     }
 
-    let srv = Arc::new(ProxyServer::new(cfg, upstreams));
+    let stats_path = if no_stats {
+        None
+    } else {
+        Some(default_stats_path())
+    };
+    let srv = Arc::new(ProxyServer::new(cfg, upstreams).with_stats_path(stats_path));
     srv.bind_and_serve(&host, port)
         .map_err(|e| format!("failed to serve on {host}:{port}: {e}"))
 }
@@ -243,10 +278,14 @@ fn cmd_setup(args: &[String]) -> Result<(), String> {
                 return Ok(());
             }
             other if !other.starts_with('-') && opts.harness.is_none() => {
-                opts.harness = Some(
-                    Harness::parse(other)
-                        .ok_or_else(|| format!("unknown harness '{other}' (expected: claude, codex, pi, opencode, hermes, openclaw)"))?,
-                );
+                opts.harness = Some(Harness::parse(other).ok_or_else(|| {
+                    let hint = did_you_mean(other, HARNESS_NAMES)
+                        .map(|m| format!(" Did you mean `{m}`?"))
+                        .unwrap_or_default();
+                    format!(
+                        "unknown harness '{other}'.{hint} Expected: claude, codex, pi, opencode, hermes, openclaw"
+                    )
+                })?);
             }
             other => return Err(format!("unknown argument for setup: {other}")),
         }
@@ -255,8 +294,109 @@ fn cmd_setup(args: &[String]) -> Result<(), String> {
     run_setup(opts)
 }
 
+fn cmd_smoke(args: &[String]) -> Result<(), String> {
+    let mut opts = SmokeArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--model" => opts.model = Some(take_val(args, &mut i, "--model")?),
+            "--host-url" => opts.host_url = take_val(args, &mut i, "--host-url")?,
+            "--port" => {
+                let port: u16 = take_val(args, &mut i, "--port")?
+                    .parse()
+                    .map_err(|_| "invalid --port".to_string())?;
+                opts.host_url = format!("http://127.0.0.1:{port}");
+            }
+            "--env-file" => {
+                opts.env_file = Some(PathBuf::from(take_val(args, &mut i, "--env-file")?));
+            }
+            "--require-daemon" => opts.require_daemon = true,
+            "--offline" => opts.offline_only = true,
+            "--no-color" => opts.no_color = true,
+            "-h" | "--help" => {
+                println!(
+                    "Usage: memflush smoke [anthropic|openai|groq|openrouter|all] [flags]\n  \
+                     --model MODEL_ID            Override probe model ID\n  \
+                     --env-file PATH             Read allowed API key env vars from a .env file\n  \
+                     --port 8787                 Target a running daemon on this loopback port\n  \
+                     --host-url URL              Default: {DEFAULT_BASE_HOST_URL}\n  \
+                     --require-daemon            Fail instead of spinning up a temporary loopback proxy\n  \
+                     --offline                   Run local proxy contract checks only ($0, no API keys)\n  \
+                     --no-color                  Disable ANSI colors"
+                );
+                return Ok(());
+            }
+            other if !other.starts_with('-') && opts.provider.is_none() => {
+                opts.provider = Some(other.to_string());
+            }
+            other => return Err(format!("unknown argument for smoke: {other}")),
+        }
+        i += 1;
+    }
+    run_smoke(opts)
+}
+
+fn cmd_stats(args: &[String]) -> Result<(), String> {
+    let mut opts = StatsArgs::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--provider" => opts.provider = Some(take_val(args, &mut i, "--provider")?),
+            "--since" => {
+                let raw = take_val(args, &mut i, "--since")?;
+                opts.since_secs = Some(parse_since_secs(&raw)?);
+                opts.since_label = Some(raw);
+            }
+            "--rate" => {
+                let raw = take_val(args, &mut i, "--rate")?;
+                opts.rate = parse_rate_spec(&raw)?;
+            }
+            "--port" => {
+                let port: u16 = take_val(args, &mut i, "--port")?
+                    .parse()
+                    .map_err(|_| "invalid --port".to_string())?;
+                opts.host_url = format!("http://127.0.0.1:{port}");
+            }
+            "--host-url" => opts.host_url = take_val(args, &mut i, "--host-url")?,
+            "--no-live" => opts.show_live = false,
+            "--json" => opts.json = true,
+            "--share" | "--markdown" => opts.share = true,
+            "--card" => opts.card = true,
+            "--svg" => {
+                opts.card = true;
+                opts.svg = true;
+            }
+            "--out" => opts.out_path = Some(PathBuf::from(take_val(args, &mut i, "--out")?)),
+            "--reset" => opts.reset = true,
+            "--no-color" => opts.no_color = true,
+            "-h" | "--help" => {
+                println!(
+                    "Usage: memflush stats [flags]\n  \
+                     --provider NAME             Filter by provider (anthropic, openai, groq, openrouter)\n  \
+                     --since WINDOW              Filter time window (e.g. 24h, 7d, 30d)\n  \
+                     --rate PRESET|$/1M          Pricing preset (sonnet, opus, haiku, openai, helium, flash_lite)\n  \
+                     --share, --markdown         Print compact copy-paste Markdown summary\n  \
+                     --card                      Export shareable PNG card (falls back to SVG without rasterizer)\n  \
+                     --svg                       Export shareable SVG card directly\n  \
+                     --out PATH                  Output path for --card / --svg\n  \
+                     --json                      Print machine-readable JSON\n  \
+                     --port 8787                 Query live daemon status on this port\n  \
+                     --no-live                   Skip querying running daemon\n  \
+                     --reset                     Clear local stats ledger\n  \
+                     --no-color                  Disable ANSI colors"
+                );
+                return Ok(());
+            }
+            other => return Err(format!("unknown flag for stats: {other}")),
+        }
+        i += 1;
+    }
+    run_stats(opts)
+}
+
 fn cmd_doctor(args: &[String]) -> Result<(), String> {
     let mut host_url = DEFAULT_BASE_HOST_URL.to_string();
+    let mut no_color = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -267,9 +407,10 @@ fn cmd_doctor(args: &[String]) -> Result<(), String> {
                     .map_err(|_| "invalid --port".to_string())?;
                 host_url = format!("http://127.0.0.1:{port}");
             }
+            "--no-color" => no_color = true,
             "-h" | "--help" => {
                 println!(
-                    "Usage: memflush doctor [--port 8787] [--host-url {DEFAULT_BASE_HOST_URL}]"
+                    "Usage: memflush doctor [--port 8787] [--host-url {DEFAULT_BASE_HOST_URL}] [--no-color]"
                 );
                 return Ok(());
             }
@@ -277,7 +418,7 @@ fn cmd_doctor(args: &[String]) -> Result<(), String> {
         }
         i += 1;
     }
-    run_doctor(&host_url)
+    run_doctor(&host_url, no_color)
 }
 
 fn cmd_uninstall(args: &[String]) -> Result<(), String> {
@@ -296,9 +437,12 @@ fn cmd_uninstall(args: &[String]) -> Result<(), String> {
                 return Ok(());
             }
             other if !other.starts_with('-') && harness.is_none() => {
-                harness = Some(
-                    Harness::parse(other).ok_or_else(|| format!("unknown harness '{other}'"))?,
-                );
+                harness = Some(Harness::parse(other).ok_or_else(|| {
+                    let hint = did_you_mean(other, HARNESS_NAMES)
+                        .map(|m| format!(" Did you mean `{m}`?"))
+                        .unwrap_or_default();
+                    format!("unknown harness '{other}'.{hint}")
+                })?);
             }
             other => return Err(format!("unknown argument for uninstall: {other}")),
         }

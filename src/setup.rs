@@ -7,11 +7,22 @@ use crate::config::{
     BackupEntry, DEFAULT_BASE_HOST_URL, Harness, PatchOptions, Upstream, atomic_write, backup_file,
     load_manifest, patch_harness, save_manifest, unpatch_harness, utc_timestamp_compact,
 };
+use crate::mask::MaskConfig;
+use crate::proxy::{ProxyServer, Upstreams};
+use crate::stats::{
+    RateSpec, default_stats_path, load_stats_from_path, render_json, render_share_card,
+    render_stats_card, render_svg_card, reset_stats_at, write_card_file,
+};
+use crate::ui::Palette;
 use serde_json::json;
+use std::collections::HashMap;
 use std::io::{self, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone)]
 pub struct SetupArgs {
@@ -110,10 +121,7 @@ pub fn check_proxy_health(host_url: &str) -> Result<serde_json::Value, String> {
     serde_json::from_str(&body).map_err(|e| format!("parse proxy health json: {e}"))
 }
 
-fn check_opencode_jsonc_guard(
-    home: &Path,
-    h: Harness,
-) -> Option<PathBuf> {
+fn check_opencode_jsonc_guard(home: &Path, h: Harness) -> Option<PathBuf> {
     if h == Harness::OpenCode {
         let jsonc = home.join(".config").join("opencode").join("opencode.jsonc");
         if jsonc.is_file() {
@@ -498,10 +506,7 @@ WantedBy=default.target\n",
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn run_checked(
-    cmd: &str,
-    args: &[&str],
-) -> Result<(), String> {
+fn run_checked(cmd: &str, args: &[&str]) -> Result<(), String> {
     let status = Command::new(cmd)
         .args(args)
         .status()
@@ -512,12 +517,7 @@ fn run_checked(
     Ok(())
 }
 
-fn print_live_smoke_cmd(
-    host_url: &str,
-    upstream: Upstream,
-    env_key: &str,
-    model: &str,
-) {
+fn print_live_smoke_cmd(host_url: &str, upstream: Upstream, env_key: &str, model: &str) {
     let base = host_url.trim_end_matches('/');
     match upstream {
         Upstream::Anthropic => {
@@ -593,31 +593,45 @@ fn run_live_smoke(
     Ok(format!("HTTP 200 (stream_data={has_sse})"))
 }
 
-pub fn run_doctor(host_url: &str) -> Result<(), String> {
+pub fn run_doctor(host_url: &str, no_color: bool) -> Result<(), String> {
     let home = home_dir()?;
-    println!("memflush doctor");
+    let p = Palette::for_stdout(no_color);
     println!(
-        "  binary: {} (on PATH: {})",
+        "{}{}memflush doctor{} (v{})",
+        p.bold,
+        p.cyan,
+        p.reset,
+        env!("CARGO_PKG_VERSION")
+    );
+    let on_path = find_binary_in_path("memflush").is_some();
+    println!(
+        "  {} binary: {} (on PATH: {})",
+        if on_path { p.ok() } else { p.warn() },
         std::env::current_exe()
-            .map(|p| p.display().to_string())
+            .map(|b| b.display().to_string())
             .unwrap_or_else(|_| "unknown".to_string()),
-        if find_binary_in_path("memflush").is_some() {
+        if on_path {
             "yes"
         } else {
             "no - add ~/.local/bin to PATH"
         }
     );
 
-    match check_proxy_health(host_url) {
+    let proxy_up = match check_proxy_health(host_url) {
         Ok(stats) => {
             println!(
-                "  proxy: OK ({host_url}, cliff_tokens={}, flush_cooldown_turns={}, fail_opens={}, bypass={})",
+                "  {} proxy: {host_url} (cliff_tokens={}, cooldown={}t, sessions={}, fail_opens={}, bypass={})",
+                p.ok(),
                 stats
                     .get("cliff_tokens")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(0),
                 stats
                     .get("flush_cooldown_turns")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0),
+                stats
+                    .get("active_sessions")
                     .and_then(|v| v.as_u64())
                     .unwrap_or(0),
                 stats
@@ -629,16 +643,41 @@ pub fn run_doctor(host_url: &str) -> Result<(), String> {
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false),
             );
+            true
         }
         Err(e) if e.contains("HTTP 404") => {
             println!(
-                "  proxy: PORT CONFLICT ({host_url} answered HTTP 404 on /__memflush/stats - another proxy is bound here)"
+                "  {} proxy: PORT CONFLICT ({host_url} answered HTTP 404 on /__memflush/stats - another proxy is bound here)",
+                p.warn()
             );
+            false
         }
-        Err(e) => println!("  proxy: NOT RUNNING ({e})"),
+        Err(_) => {
+            println!(
+                "  {} proxy: NOT RUNNING at {host_url} (run `memflush service install` or `memflush serve`)",
+                p.warn()
+            );
+            false
+        }
+    };
+
+    let stats_path = default_stats_path();
+    let lifetime = load_stats_from_path(&stats_path, None, None);
+    if lifetime.requests > 0 {
+        println!(
+            "  {} stats: {} reqs recorded, {} flushes ({} free), {:.1}% payload cut (`memflush stats`)",
+            p.ok(),
+            lifetime.requests,
+            lifetime.flushes + lifetime.free_flushes,
+            lifetime.free_flushes,
+            lifetime.payload_cut_pct()
+        );
     }
 
-    println!("\nAPI key env vars (presence only, values never printed):");
+    println!(
+        "\n{}API key env vars{} (presence only, values never printed):",
+        p.bold, p.reset
+    );
     let env_vars = [
         "ANTHROPIC_API_KEY",
         "ANTHROPIC_AUTH_TOKEN",
@@ -646,47 +685,62 @@ pub fn run_doctor(host_url: &str) -> Result<(), String> {
         "GROQ_API_KEY",
         "OPENROUTER_API_KEY",
     ];
+    let mut any_key = false;
     for var in env_vars {
         let set = std::env::var(var).is_ok_and(|v| !v.trim().is_empty());
-        println!("  {var:22}: {}", if set { "set" } else { "unset" });
+        if set {
+            any_key = true;
+        }
+        println!(
+            "  {} {var:22}: {}",
+            if set { p.ok() } else { p.skip() },
+            if set { "set" } else { "unset" }
+        );
     }
     if std::env::var("ANTHROPIC_API_KEY").is_ok_and(|v| !v.trim().is_empty())
         && std::env::var("ANTHROPIC_AUTH_TOKEN").is_ok_and(|v| !v.trim().is_empty())
     {
         println!(
-            "  WARNING: both ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN are set. Claude Code prioritizes ANTHROPIC_AUTH_TOKEN."
+            "  {} both ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN are set. Claude Code prioritizes ANTHROPIC_AUTH_TOKEN.",
+            p.warn()
         );
     }
 
-    println!("\nHarnesses:");
+    println!("\n{}Harnesses:{}", p.bold, p.reset);
     for (h, bin, cfg) in detect_installed_harnesses(&home) {
-        let p = h.config_path(&home);
+        let cfg_path = h.config_path(&home);
         let wired = if cfg {
-            std::fs::read_to_string(&p)
+            std::fs::read_to_string(&cfg_path)
                 .map(|s| s.contains("127.0.0.1:") || s.contains("memflush"))
                 .unwrap_or(false)
         } else {
             false
         };
-        let state = if wired {
-            "wired"
-        } else if cfg {
-            "unconfigured"
+        let (tag, state) = if wired {
+            (p.ok(), "wired")
+        } else if cfg || bin.is_some() {
+            (p.warn(), "unconfigured")
         } else {
-            "missing"
+            (p.skip(), "not installed")
         };
         println!(
-            "  {:8}: bin={} config={} ({})",
+            "  {} {:8}: bin={} config={} ({})",
+            tag,
             h.as_str(),
             if bin.is_some() { "found" } else { "missing" },
             state,
-            p.display()
+            cfg_path.display()
         );
     }
 
     let manifest = load_manifest(&home);
     if !manifest.entries.is_empty() {
-        println!("\nManaged backups ({}):", manifest.entries.len());
+        println!(
+            "\n{}Managed backups{} ({}):",
+            p.bold,
+            p.reset,
+            manifest.entries.len()
+        );
         for (name, e) in &manifest.entries {
             println!(
                 "  {:8}: {} (backup={})",
@@ -709,7 +763,678 @@ pub fn run_doctor(host_url: &str) -> Result<(), String> {
         }
     }
 
+    println!("\n{}Next steps:{}", p.bold, p.reset);
+    if !proxy_up {
+        println!("  memflush setup --start   # start background service and wire detected agents");
+    }
+    if any_key {
+        println!("  memflush smoke           # verify local proxy + live TLS/SSE upstream");
+    } else {
+        println!(
+            "  memflush smoke --offline # verify local proxy routes without API keys (or pass --env-file .env)"
+        );
+    }
+    println!("  memflush stats           # view local savings summary and cache hit rate");
+
     Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct StatsArgs {
+    pub provider: Option<String>,
+    pub since_secs: Option<u64>,
+    pub since_label: Option<String>,
+    pub rate: RateSpec,
+    pub host_url: String,
+    pub show_live: bool,
+    pub json: bool,
+    pub share: bool,
+    pub card: bool,
+    pub svg: bool,
+    pub out_path: Option<PathBuf>,
+    pub reset: bool,
+    pub no_color: bool,
+}
+
+impl Default for StatsArgs {
+    fn default() -> Self {
+        Self {
+            provider: None,
+            since_secs: None,
+            since_label: None,
+            rate: RateSpec::default(),
+            host_url: DEFAULT_BASE_HOST_URL.to_string(),
+            show_live: true,
+            json: false,
+            share: false,
+            card: false,
+            svg: false,
+            out_path: None,
+            reset: false,
+            no_color: false,
+        }
+    }
+}
+
+pub fn run_stats(args: StatsArgs) -> Result<(), String> {
+    let path = default_stats_path();
+    if args.reset {
+        let removed = reset_stats_at(&path).map_err(|e| format!("reset stats: {e}"))?;
+        if removed {
+            println!("Reset stats ledger at {}", path.display());
+        } else {
+            println!("No stats ledger found at {}", path.display());
+        }
+        return Ok(());
+    }
+
+    let cutoff = args.since_secs.map(|w| {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        now.saturating_sub(w)
+    });
+    let stats = load_stats_from_path(&path, args.provider.as_deref(), cutoff);
+    let live = if args.show_live {
+        check_proxy_health(&args.host_url).ok()
+    } else {
+        None
+    };
+
+    if args.card || args.svg {
+        let svg = render_svg_card(
+            &stats,
+            args.provider.as_deref(),
+            args.since_label.as_deref(),
+            &args.rate,
+        );
+        let (written, fell_back) = write_card_file(&svg, args.out_path.as_deref(), args.svg)?;
+        if fell_back {
+            println!(
+                "Saved SVG card to {} (no local PNG rasterizer like rsvg-convert/magick found)",
+                written.display()
+            );
+        } else {
+            println!("Saved stats card to {}", written.display());
+        }
+        return Ok(());
+    }
+
+    if args.json {
+        let val = render_json(&stats, &args.rate, live.as_ref());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".to_string())
+        );
+        return Ok(());
+    }
+
+    if args.share {
+        print!(
+            "{}",
+            render_share_card(
+                &stats,
+                args.provider.as_deref(),
+                args.since_label.as_deref(),
+                &args.rate,
+            )
+        );
+        return Ok(());
+    }
+
+    let color = !Palette::for_stdout(args.no_color).bold.is_empty();
+    print!(
+        "{}",
+        render_stats_card(
+            &stats,
+            args.provider.as_deref(),
+            args.since_label.as_deref(),
+            &args.rate,
+            live.as_ref(),
+            color,
+        )
+    );
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct SmokeArgs {
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub host_url: String,
+    pub env_file: Option<PathBuf>,
+    pub require_daemon: bool,
+    pub offline_only: bool,
+    pub no_color: bool,
+}
+
+impl Default for SmokeArgs {
+    fn default() -> Self {
+        Self {
+            provider: None,
+            model: None,
+            host_url: DEFAULT_BASE_HOST_URL.to_string(),
+            env_file: None,
+            require_daemon: false,
+            offline_only: false,
+            no_color: false,
+        }
+    }
+}
+
+/// Reads only allowlisted API key variables from an explicit `--env-file` path.
+/// Never prints values and never reads consumer OAuth token stores.
+fn load_allowed_env_file(path: &Path) -> Result<HashMap<String, String>, String> {
+    const ALLOWED: &[&str] = &[
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "OPENAI_API_KEY",
+        "GROQ_API_KEY",
+        "OPENROUTER_API_KEY",
+    ];
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| format!("read env file {}: {e}", path.display()))?;
+    let mut map = HashMap::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let cleaned = trimmed.strip_prefix("export ").unwrap_or(trimmed).trim();
+        let Some((k, v)) = cleaned.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        if !ALLOWED.contains(&key) {
+            continue;
+        }
+        let val = v.trim();
+        let unquoted = if (val.starts_with('"') && val.ends_with('"') && val.len() >= 2)
+            || (val.starts_with('\'') && val.ends_with('\'') && val.len() >= 2)
+        {
+            &val[1..val.len() - 1]
+        } else {
+            val
+        };
+        if !unquoted.is_empty() {
+            map.insert(key.to_string(), unquoted.to_string());
+        }
+    }
+    Ok(map)
+}
+
+fn lookup_key(name: &str, file_env: &HashMap<String, String>) -> Option<String> {
+    if let Ok(v) = std::env::var(name)
+        && !v.trim().is_empty()
+    {
+        return Some(v);
+    }
+    file_env.get(name).cloned()
+}
+
+pub fn run_smoke(args: SmokeArgs) -> Result<(), String> {
+    let p = Palette::for_stdout(args.no_color);
+    let file_env = match &args.env_file {
+        Some(path) => load_allowed_env_file(path)?,
+        None => HashMap::new(),
+    };
+
+    println!(
+        "{}{}memflush smoke{} (v{})",
+        p.bold,
+        p.cyan,
+        p.reset,
+        env!("CARGO_PKG_VERSION")
+    );
+
+    // 1. Reuse running daemon or spin up an ephemeral loopback proxy for self-testing.
+    let (base_url, mode_label) = match check_proxy_health(&args.host_url) {
+        Ok(_) => (
+            args.host_url.trim_end_matches('/').to_string(),
+            "live daemon",
+        ),
+        Err(err) if args.require_daemon => {
+            return Err(format!(
+                "memflush daemon is not running at {}: {err}",
+                args.host_url
+            ));
+        }
+        Err(_) => {
+            let listener = TcpListener::bind("127.0.0.1:0")
+                .map_err(|e| format!("bind ephemeral smoke proxy: {e}"))?;
+            let addr = listener
+                .local_addr()
+                .map_err(|e| format!("ephemeral proxy addr: {e}"))?;
+            let srv = Arc::new(ProxyServer::new(
+                MaskConfig::default(),
+                Upstreams::default(),
+            ));
+            thread::spawn(move || {
+                let _ = srv.serve_listener(listener);
+            });
+            thread::sleep(Duration::from_millis(25));
+            (format!("http://{addr}"), "ephemeral local proxy")
+        }
+    };
+    println!("  target: {base_url} ({mode_label})");
+
+    let mut passed = 0usize;
+    let mut skipped = 0usize;
+    let mut failed = 0usize;
+
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(25)))
+        .build()
+        .into();
+
+    // 2. Offline local proxy contract self-checks ($0, zero keys needed).
+    println!("\n{}Local proxy checks:{}", p.bold, p.reset);
+    match agent.get(&format!("{base_url}/__memflush/health")).call() {
+        Ok(resp) if resp.status().as_u16() == 200 => {
+            println!("  {} GET /__memflush/health -> HTTP 200", p.pass());
+            passed += 1;
+        }
+        Ok(resp) => {
+            println!(
+                "  {} GET /__memflush/health -> HTTP {}",
+                p.fail(),
+                resp.status().as_u16()
+            );
+            failed += 1;
+        }
+        Err(e) => {
+            println!("  {} GET /__memflush/health -> {e}", p.fail());
+            failed += 1;
+        }
+    }
+
+    match agent.get(&format!("{base_url}/__memflush/stats")).call() {
+        Ok(resp) if resp.status().as_u16() == 200 => {
+            println!("  {} GET /__memflush/stats -> HTTP 200", p.pass());
+            passed += 1;
+        }
+        Ok(resp) => {
+            println!(
+                "  {} GET /__memflush/stats -> HTTP {}",
+                p.fail(),
+                resp.status().as_u16()
+            );
+            failed += 1;
+        }
+        Err(e) => {
+            println!("  {} GET /__memflush/stats -> {e}", p.fail());
+            failed += 1;
+        }
+    }
+
+    match agent
+        .post(&format!("{base_url}/v1/not-a-route"))
+        .header("content-type", "application/json")
+        .send(&b"{}"[..])
+    {
+        Ok(resp) if resp.status().as_u16() == 404 => {
+            println!(
+                "  {} POST /v1/not-a-route -> HTTP 404 (fail-closed)",
+                p.pass()
+            );
+            passed += 1;
+        }
+        Ok(resp) => {
+            println!(
+                "  {} POST /v1/not-a-route -> HTTP {} (expected 404)",
+                p.fail(),
+                resp.status().as_u16()
+            );
+            failed += 1;
+        }
+        Err(e) => {
+            println!("  {} POST /v1/not-a-route -> {e}", p.fail());
+            failed += 1;
+        }
+    }
+
+    match raw_http_status(&base_url, "TRACE", "/v1/messages") {
+        Ok(405) => {
+            println!(
+                "  {} TRACE /v1/messages -> HTTP 405 (method guard)",
+                p.pass()
+            );
+            passed += 1;
+        }
+        Ok(code) => {
+            println!(
+                "  {} TRACE /v1/messages -> HTTP {code} (expected 405)",
+                p.fail()
+            );
+            failed += 1;
+        }
+        Err(e) => {
+            println!("  {} TRACE /v1/messages -> {e}", p.fail());
+            failed += 1;
+        }
+    }
+
+    if args.offline_only {
+        println!("\nSummary: {passed} passed, {skipped} skipped, {failed} failed");
+        return if failed == 0 {
+            Ok(())
+        } else {
+            Err(format!("{failed} smoke check(s) failed"))
+        };
+    }
+
+    // 3. Live upstream TLS + SSE smoke probes.
+    println!("\n{}Live upstream TLS + SSE checks:{}", p.bold, p.reset);
+    let targets: Vec<Upstream> = match args.provider.as_deref() {
+        None | Some("all") => vec![
+            Upstream::Anthropic,
+            Upstream::OpenAi,
+            Upstream::Groq,
+            Upstream::OpenRouter,
+        ],
+        Some(raw) => {
+            let u = Upstream::parse(raw).ok_or_else(|| {
+                format!(
+                    "unknown provider '{raw}' (expected: anthropic, openai, groq, openrouter, or all)"
+                )
+            })?;
+            vec![u]
+        }
+    };
+
+    let explicit = args.provider.is_some() && args.provider.as_deref() != Some("all");
+    let mut ran_any_live = false;
+
+    for upstream in targets {
+        let model = args
+            .model
+            .clone()
+            .unwrap_or_else(|| upstream.default_model().to_string());
+
+        match upstream {
+            Upstream::Anthropic => {
+                let auth = lookup_key("ANTHROPIC_API_KEY", &file_env)
+                    .map(|k| ("x-api-key", k, "ANTHROPIC_API_KEY"))
+                    .or_else(|| {
+                        lookup_key("ANTHROPIC_AUTH_TOKEN", &file_env).map(|k| {
+                            (
+                                "authorization",
+                                format!("Bearer {k}"),
+                                "ANTHROPIC_AUTH_TOKEN",
+                            )
+                        })
+                    });
+                let Some((hdr, val, env_name)) = auth else {
+                    if explicit {
+                        println!(
+                            "  {} anthropic (/v1/messages): ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN unset",
+                            p.fail()
+                        );
+                        failed += 1;
+                    } else {
+                        println!(
+                            "  {} anthropic (/v1/messages): ANTHROPIC_API_KEY unset",
+                            p.skip()
+                        );
+                        skipped += 1;
+                    }
+                    continue;
+                };
+                ran_any_live = true;
+                let url = format!("{base_url}/v1/messages");
+                let body = json!({
+                    "model": model,
+                    "max_tokens": 16,
+                    "stream": true,
+                    "messages": [{ "role": "user", "content": "Reply with OK only." }]
+                });
+                let t0 = Instant::now();
+                let res = agent
+                    .post(&url)
+                    .header("content-type", "application/json")
+                    .header("anthropic-version", "2023-06-01")
+                    .header(hdr, &val)
+                    .send(serde_json::to_vec(&body).unwrap_or_default().as_slice());
+                report_live_probe(
+                    &p,
+                    &format!("anthropic /v1/messages ({env_name}, {model})"),
+                    res,
+                    t0.elapsed(),
+                    &mut passed,
+                    &mut failed,
+                );
+            }
+            Upstream::Groq => {
+                let Some(key) = lookup_key("GROQ_API_KEY", &file_env) else {
+                    if explicit {
+                        println!("  {} groq: GROQ_API_KEY unset", p.fail());
+                        failed += 1;
+                    } else {
+                        println!("  {} groq: GROQ_API_KEY unset", p.skip());
+                        skipped += 1;
+                    }
+                    continue;
+                };
+                ran_any_live = true;
+
+                // 3a. Groq Chat Completions (masking + SSE + Groq strict fields)
+                let chat_url = format!("{base_url}/p/groq/openai/v1/chat/completions");
+                let chat_body = json!({
+                    "model": model,
+                    "max_tokens": 16,
+                    "stream": true,
+                    "messages": [{ "role": "user", "content": "Reply with OK only." }]
+                });
+                let t0 = Instant::now();
+                let res = agent
+                    .post(&chat_url)
+                    .header("content-type", "application/json")
+                    .header("authorization", &format!("Bearer {key}"))
+                    .send(
+                        serde_json::to_vec(&chat_body)
+                            .unwrap_or_default()
+                            .as_slice(),
+                    );
+                report_live_probe(
+                    &p,
+                    &format!("groq /chat/completions ({model})"),
+                    res,
+                    t0.elapsed(),
+                    &mut passed,
+                    &mut failed,
+                );
+
+                // 3b. Groq Responses API (transparent passthrough + SSE)
+                let resp_url = format!("{base_url}/p/groq/openai/v1/responses");
+                let resp_body = json!({
+                    "model": model,
+                    "input": "Reply with OK only.",
+                    "stream": true
+                });
+                let t1 = Instant::now();
+                let res2 = agent
+                    .post(&resp_url)
+                    .header("content-type", "application/json")
+                    .header("authorization", &format!("Bearer {key}"))
+                    .send(
+                        serde_json::to_vec(&resp_body)
+                            .unwrap_or_default()
+                            .as_slice(),
+                    );
+                report_live_probe(
+                    &p,
+                    &format!("groq /responses passthrough ({model})"),
+                    res2,
+                    t1.elapsed(),
+                    &mut passed,
+                    &mut failed,
+                );
+            }
+            Upstream::OpenAi => {
+                let Some(key) = lookup_key("OPENAI_API_KEY", &file_env) else {
+                    if explicit {
+                        println!("  {} openai: OPENAI_API_KEY unset", p.fail());
+                        failed += 1;
+                    } else {
+                        println!("  {} openai: OPENAI_API_KEY unset", p.skip());
+                        skipped += 1;
+                    }
+                    continue;
+                };
+                ran_any_live = true;
+                let url = format!("{base_url}/v1/chat/completions");
+                let body = json!({
+                    "model": model,
+                    "max_tokens": 16,
+                    "stream": true,
+                    "messages": [{ "role": "user", "content": "Reply with OK only." }]
+                });
+                let t0 = Instant::now();
+                let res = agent
+                    .post(&url)
+                    .header("content-type", "application/json")
+                    .header("authorization", &format!("Bearer {key}"))
+                    .send(serde_json::to_vec(&body).unwrap_or_default().as_slice());
+                report_live_probe(
+                    &p,
+                    &format!("openai /v1/chat/completions ({model})"),
+                    res,
+                    t0.elapsed(),
+                    &mut passed,
+                    &mut failed,
+                );
+            }
+            Upstream::OpenRouter => {
+                let Some(key) = lookup_key("OPENROUTER_API_KEY", &file_env) else {
+                    if explicit {
+                        println!("  {} openrouter: OPENROUTER_API_KEY unset", p.fail());
+                        failed += 1;
+                    } else {
+                        println!("  {} openrouter: OPENROUTER_API_KEY unset", p.skip());
+                        skipped += 1;
+                    }
+                    continue;
+                };
+                ran_any_live = true;
+                let url = format!("{base_url}/p/openrouter/api/v1/chat/completions");
+                let body = json!({
+                    "model": model,
+                    "max_tokens": 16,
+                    "stream": true,
+                    "messages": [{ "role": "user", "content": "Reply with OK only." }]
+                });
+                let t0 = Instant::now();
+                let res = agent
+                    .post(&url)
+                    .header("content-type", "application/json")
+                    .header("authorization", &format!("Bearer {key}"))
+                    .send(serde_json::to_vec(&body).unwrap_or_default().as_slice());
+                report_live_probe(
+                    &p,
+                    &format!("openrouter /chat/completions ({model})"),
+                    res,
+                    t0.elapsed(),
+                    &mut passed,
+                    &mut failed,
+                );
+            }
+        }
+    }
+
+    if !ran_any_live && !explicit {
+        println!(
+            "\n  {}Tip:{} export ANTHROPIC_API_KEY, GROQ_API_KEY, or OPENAI_API_KEY (or pass `--env-file .env`) to run live TLS+SSE checks.",
+            p.dim, p.reset
+        );
+    }
+
+    println!("\nSummary: {passed} passed, {skipped} skipped, {failed} failed");
+    if failed == 0 {
+        Ok(())
+    } else {
+        Err(format!("{failed} smoke check(s) failed"))
+    }
+}
+
+fn raw_http_status(base_url: &str, method: &str, path: &str) -> Result<u16, String> {
+    let addr = base_url
+        .strip_prefix("http://")
+        .unwrap_or(base_url)
+        .split('/')
+        .next()
+        .ok_or_else(|| format!("invalid base_url: {base_url}"))?;
+    let mut stream =
+        std::net::TcpStream::connect(addr).map_err(|e| format!("connect {addr}: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+    write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+    )
+    .map_err(|e| format!("write request: {e}"))?;
+    stream.flush().map_err(|e| format!("flush request: {e}"))?;
+    let mut line = String::new();
+    let mut reader = std::io::BufReader::new(stream);
+    std::io::BufRead::read_line(&mut reader, &mut line)
+        .map_err(|e| format!("read status line: {e}"))?;
+    let code = line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .ok_or_else(|| format!("unexpected HTTP status line: {}", line.trim()))?;
+    Ok(code)
+}
+
+fn report_live_probe(
+    p: &Palette,
+    label: &str,
+    res: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+    elapsed: Duration,
+    passed: &mut usize,
+    failed: &mut usize,
+) {
+    let ms = elapsed.as_millis();
+    match res {
+        Ok(mut resp) => {
+            let status = resp.status().as_u16();
+            let ev = resp
+                .headers()
+                .get("x-memflush-event")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("none")
+                .to_string();
+            let text = resp.body_mut().read_to_string().unwrap_or_default();
+            let sse_events = text.lines().filter(|l| l.starts_with("data:")).count();
+            if status == 200 && sse_events > 0 {
+                println!(
+                    "  {} {label} -> HTTP 200, {sse_events} SSE events, event={ev} ({ms} ms)",
+                    p.pass()
+                );
+                *passed += 1;
+            } else if status == 200 {
+                println!(
+                    "  {} {label} -> HTTP 200, non-SSE body ({} B), event={ev} ({ms} ms)",
+                    p.pass(),
+                    text.len()
+                );
+                *passed += 1;
+            } else {
+                let snippet: String = text.chars().take(160).collect();
+                println!(
+                    "  {} {label} -> HTTP {status} ({ms} ms): {}",
+                    p.fail(),
+                    snippet.replace('\n', " ")
+                );
+                *failed += 1;
+            }
+        }
+        Err(e) => {
+            println!("  {} {label} -> error ({ms} ms): {e}", p.fail());
+            *failed += 1;
+        }
+    }
 }
 
 pub fn run_uninstall(

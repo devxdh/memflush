@@ -15,9 +15,11 @@
 //! falling through to Anthropic.
 
 use crate::mask::{MaskConfig, MaskCore, MaskEvent, ProviderKind, extract_usage};
+use crate::stats::{StatEvent, record_event_to_path};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::sync::{Arc, Once};
 use std::thread;
 use std::time::Duration;
@@ -96,10 +98,7 @@ pub struct RouteTarget {
 /// Resolve an incoming request path to an upstream URL and handling mode.
 ///
 /// Guarantees `/v1/responses` (and `/responses`) NEVER falls through to Anthropic.
-pub fn resolve_route(
-    raw_path: &str,
-    upstreams: &Upstreams,
-) -> Option<RouteTarget> {
+pub fn resolve_route(raw_path: &str, upstreams: &Upstreams) -> Option<RouteTarget> {
     let (path_no_q, query) = match raw_path.split_once('?') {
         Some((p, q)) => (p, Some(q)),
         None => (raw_path, None),
@@ -221,11 +220,7 @@ fn is_responses_path(p: &str) -> bool {
 }
 
 /// Join upstream base URL and forwarded path without duplicating trailing `/v1` or `/openai/v1`.
-pub fn join_url(
-    base: &str,
-    fwd_path: &str,
-    query: Option<&str>,
-) -> String {
+pub fn join_url(base: &str, fwd_path: &str, query: Option<&str>) -> String {
     let b = base.trim_end_matches('/');
     let mut p = fwd_path;
     if (b.ends_with("/v1")
@@ -255,14 +250,12 @@ pub fn join_url(
 pub struct ProxyServer {
     pub core: Arc<MaskCore>,
     pub upstreams: Arc<Upstreams>,
+    pub stats_path: Option<PathBuf>,
     agent: ureq::Agent,
 }
 
 impl ProxyServer {
-    pub fn new(
-        mask_cfg: MaskConfig,
-        upstreams: Upstreams,
-    ) -> Self {
+    pub fn new(mask_cfg: MaskConfig, upstreams: Upstreams) -> Self {
         ensure_tls_provider();
         let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
@@ -271,15 +264,18 @@ impl ProxyServer {
         Self {
             core: Arc::new(MaskCore::new(mask_cfg)),
             upstreams: Arc::new(upstreams),
+            stats_path: None,
             agent: config.into(),
         }
     }
 
-    pub fn bind_and_serve(
-        self: Arc<Self>,
-        host: &str,
-        port: u16,
-    ) -> std::io::Result<()> {
+    /// Enables persistent local request/savings stats recording to `path` (TSV).
+    pub fn with_stats_path(mut self, path: Option<PathBuf>) -> Self {
+        self.stats_path = path;
+        self
+    }
+
+    pub fn bind_and_serve(self: Arc<Self>, host: &str, port: u16) -> std::io::Result<()> {
         let listener = TcpListener::bind((host, port))?;
         eprintln!(
             "memflush listening on http://{host}:{port} (cliff_tokens={}, flush_cooldown_turns={}, /v1/responses=passthrough)",
@@ -288,10 +284,7 @@ impl ProxyServer {
         self.serve_listener(listener)
     }
 
-    pub fn serve_listener(
-        self: Arc<Self>,
-        listener: TcpListener,
-    ) -> std::io::Result<()> {
+    pub fn serve_listener(self: Arc<Self>, listener: TcpListener) -> std::io::Result<()> {
         for incoming in listener.incoming() {
             match incoming {
                 Ok(stream) => {
@@ -308,10 +301,7 @@ impl ProxyServer {
         Ok(())
     }
 
-    fn handle_conn(
-        &self,
-        mut stream: TcpStream,
-    ) -> std::io::Result<()> {
+    fn handle_conn(&self, mut stream: TcpStream) -> std::io::Result<()> {
         let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(180)));
 
@@ -391,11 +381,16 @@ impl ProxyServer {
         let bypass_env = std::env::var("MEMFLUSH_BYPASS").as_deref() == Ok("1")
             || std::env::var("SLICEREAD_BYPASS").as_deref() == Ok("1");
 
+        let raw_bytes = req.body.len();
         let mut out_body = req.body;
         let mut did_mask = false;
         let mut mask_event = MaskEvent::Pass;
         let mut sess_key = String::new();
         let mut usage_provider: Option<ProviderKind> = None;
+        let mut evicted_tokens: usize = 0;
+        let mut suffix_busted: usize = 0;
+        let mut did_fail_open = false;
+        let provider_label = classify_provider_label(path_no_q, &route.mode);
 
         if let RouteMode::Mask(provider) = route.mode {
             usage_provider = Some(provider);
@@ -416,22 +411,27 @@ impl ProxyServer {
                         };
                         sess_key = outcome.session_key;
                         mask_event = outcome.event;
+                        evicted_tokens = outcome.evicted_tokens;
+                        suffix_busted = outcome.suffix_busted;
                         if outcome.changed {
                             if let Ok(encoded) = serde_json::to_vec(&parsed) {
                                 out_body = encoded;
                                 did_mask = true;
                             } else {
                                 self.core.inc_fail_opens();
+                                did_fail_open = true;
                             }
                         }
                     }
                     Ok(_) => {}
                     Err(_) => {
                         self.core.inc_fail_opens();
+                        did_fail_open = true;
                     }
                 }
             }
         }
+        let out_bytes = out_body.len();
 
         // Build upstream request preserving auth, anthropic-version, anthropic-beta, etc. verbatim.
         let mut upstream_res = match req.method.as_str() {
@@ -562,6 +562,9 @@ impl ProxyServer {
             mask_event.as_str().to_string(),
         ));
 
+        let mut prompt_tokens = 0usize;
+        let mut cached_tokens = 0usize;
+
         if is_sse {
             write!(stream, "HTTP/1.1 {status} {reason}\r\n")?;
             for (k, v) in &resp_headers {
@@ -598,6 +601,8 @@ impl ProxyServer {
 
             if let Some(p) = usage_provider {
                 let (pt, ct) = extract_usage(p, &tail);
+                prompt_tokens = pt;
+                cached_tokens = ct;
                 self.core.record_usage(&sess_key, pt, ct);
             }
         } else {
@@ -606,6 +611,8 @@ impl ProxyServer {
 
             if let Some(p) = usage_provider {
                 let (pt, ct) = extract_usage(p, &body);
+                prompt_tokens = pt;
+                cached_tokens = ct;
                 self.core.record_usage(&sess_key, pt, ct);
             }
 
@@ -622,7 +629,52 @@ impl ProxyServer {
             stream.flush()?;
         }
 
+        if let Some(ref stats_path) = self.stats_path {
+            let ev_name = if did_fail_open {
+                "fail_open"
+            } else if matches!(route.mode, RouteMode::Passthrough) {
+                "passthrough"
+            } else {
+                mask_event.as_str()
+            };
+            let _ = record_event_to_path(
+                stats_path,
+                &StatEvent {
+                    provider: provider_label,
+                    event: ev_name,
+                    raw_bytes,
+                    out_bytes,
+                    evicted_tokens,
+                    suffix_busted,
+                    prompt_tokens,
+                    cached_tokens,
+                },
+            );
+        }
+
         Ok(())
+    }
+}
+
+fn classify_provider_label(path_no_q: &str, mode: &RouteMode) -> &'static str {
+    if let Some(rest) = path_no_q.strip_prefix("/p/") {
+        if rest.starts_with("anthropic") {
+            return "anthropic";
+        }
+        if rest.starts_with("groq") {
+            return "groq";
+        }
+        if rest.starts_with("openrouter") {
+            return "openrouter";
+        }
+        if rest.starts_with("openai") {
+            return "openai";
+        }
+    }
+    match mode {
+        RouteMode::Mask(ProviderKind::Anthropic) => "anthropic",
+        RouteMode::Mask(ProviderKind::OpenAi) => "openai",
+        RouteMode::Passthrough => "openai",
     }
 }
 
@@ -752,10 +804,7 @@ fn should_skip_req_header(name: &str) -> bool {
     SKIP_REQ_HEADERS.contains(&low.as_str())
 }
 
-fn find_header<'a>(
-    headers: &'a [(String, String)],
-    name: &str,
-) -> Option<&'a str> {
+fn find_header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
     headers
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(name))
