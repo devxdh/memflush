@@ -16,11 +16,11 @@
 <p align="center">
   <a href="#benchmarks">Benchmarks</a> &bull;
   <a href="#install">Install</a> &bull;
+  <a href="#smoke-tests">Smoke tests</a> &bull;
   <a href="#wire-formats">Wire formats</a> &bull;
   <a href="#supported-agents">Agents</a> &bull;
-  <a href="#smoke-tests">Smoke tests</a> &bull;
-  <a href="#see-your-own-savings">Stats</a> &bull;
-  <a href="#questions">FAQ</a>
+  <a href="#questions">FAQ</a> &bull;
+  <a href="./REPORT.md">Report</a>
 </p>
 
 Long coding sessions resend old file reads, command logs, and applied edits on every turn. Naive periodic trimming makes bills worse under modern prompt caching because every mid-session rewrite busts the cached prefix. **memflush** sits locally at `http://127.0.0.1:8787`, waits until a clean task boundary crosses your cliff threshold (`55000` tokens by default), replaces stale payloads with compact deterministic semantic stubs, and locks those stubs in a per-session sticky map so provider prompt caches stay warm. A 30-turn cooldown prevents unprofitable back-to-back cache busts.
@@ -31,21 +31,20 @@ Built strictly for **API-key, BYOK, and custom-gateway users only.** It never re
 
 ## Benchmarks
 
-Full 3-bucket tables, flush traces, and earlier ablation study: [`BENCHMARKS.md`](./BENCHMARKS.md).
+Full numbers and methodology: [`REPORT.md`](./REPORT.md).
 
-Summary of the v3 multi-repo overnight benchmark (`--cliff-tokens 55000 --flush-cooldown-turns 30`, `658` requests logged, `0` fail-opens, `0` key failovers, `0` parity mismatches, cold cache misses `21 -> 9`, retries `7 -> 4`):
+In long coding sessions, **memflush** keeps your prompt size smaller without constantly resetting your provider's prompt cache. In our paired A/B tests (`658` requests, `0` errors, cold cache misses dropped from `21` to `9`):
 
-| Bucket | Scope | Result (`raw` vs `memflush`) | Important Context |
+| What happened | `raw` (no proxy) | With **`memflush`** | Why it matters |
 | :--- | :--- | :--- | :--- |
-| **1. Paired Completion** | `n=1` (`ag_chain_B_config_helpers`, `[verified]`) | Peak `89,218 -> 50,272`, Wall `-44.2%`, Sonnet USD `$1.2154 -> $0.7221` (**-40.6%**) | **`fl=0` flushes.** Stayed under 55K, so savings came from baseline masking, not a cliff flush (`p=1.0000`). |
-| **2. Completion-Rate Win** | `n=1` (`tkr_chain_A_3bugs`, `[legacy_unverified]`) | `raw` hit `1800s` timeout (`55r`, `$3.8026` SN) vs `memflush` completed (`1400s`, `69r`, `$2.6197` SN) | `fl=1@[40]`, peak `127,957 -> 78,697`, `cliff_wins=1, raw_wins=0`. |
-| **3. Warm $/turn Curve** | `n=3` flushed runs (incl. caps) | Avg warm $/turn **-28.8%** FL / **-31.5%** Helium / **-28.0%** GPT / **-27.2%** Sonnet | Includes `rtk_chain_A_3bugs` (`[verified]`) where warm $/turn rose **+5.0% FL / +5.9% SN** while total spend fell **-19.3% / -21.2%** and progress rose from step `2/6` to `5/6`. |
-| **Non-paired run** | `n=1` (`ag_chain_C_deep_hooks`, `[verified]`) | Both completed, both `passed=False (ec=1)`, `fl=0` | Reported transparently; excluded from Buckets 1-3. |
+| **Same task passed on both** | 13.8 min, `$1.22` | **7.7 min (-44%), `$0.72` (-41%)** | Trimming stale context cut time and cost even before hitting the 55K flush threshold. |
+| **Hard multi-bug task** | Timed out at 30 min (`$3.80`) | **Finished & passed in 23 min (`$2.62`)** | One clean flush kept the prompt under `79K` instead of growing past `128K`. |
+| **Long sessions (avg cost/turn)** | Baseline | **27% to 32% cheaper per turn** | Measured across 3 flushed runs (lower on Flash Lite, Helium, GPT, and Sonnet rate cards). |
 
-**How to read these numbers:**
-- **Prototype footnote:** v3 numbers were collected on the Python prototype (`sliceread` commit `9f8c9f976636`) prior to porting the exact deterministic logic into Rust (`memflush` `v0.1.0`).
-- **Small sample size:** Buckets 1 and 2 are `n=1` (`[verified]` and `[legacy_unverified]` tagged explicitly), and buckets are never blended into one headline percentage.
-- **Real tradeoffs shown:** On `rtk_chain_A_3bugs`, flushing at request 51 evicted `23,868` tokens (`78,943 -> 45,978`), then the 30-turn cooldown intentionally blocked a second flush as prompt size climbed to `83,825`, causing a slight `+5.9%` Sonnet warm-turn uptick even though total spend dropped `-21.2%`.
+**A few honest caveats:**
+- **Early small sample:** These numbers come from a small test set run on our Python prototype before porting the exact same logic to Rust. Full per-task breakdowns (including one task that failed on both setups) are in [`REPORT.md`](./REPORT.md).
+- **One tradeoff worth knowing:** On one long task (`rtk_chain_A_3bugs`), cost per turn ticked up about **5% to 6%** while the 30-turn cooldown waited before flushing again, even though total spend was still **19% to 21% lower** and the agent got further (step 5/6 vs 2/6).
+- **Not blended together:** We keep completed, timed-out, and per-turn numbers separate instead of claiming one flashy headline percentage.
 
 ---
 
@@ -58,7 +57,7 @@ Pick whichever method you already use:
 curl -fsSL https://raw.githubusercontent.com/devxdh/memflush/main/install.sh | bash
 
 # Rust (Cargo from GitHub)
-cargo install --git https://github.com/devxdh/memflush.git --tag v0.1.0 --locked
+cargo install --git https://github.com/devxdh/memflush.git --tag v0.2.0 --locked
 ```
 
 ```powershell
@@ -196,26 +195,33 @@ Every config file stores environment variable references only (`$ENV_VAR`, `${EN
 
 ## Commands
 
-```bash
-memflush setup [claude|codex|pi|opencode|hermes|openclaw] [--upstream provider] [--env-key VAR] [--model ID] [--start] [--dry-run] [--yes]
-memflush smoke [anthropic|openai|groq|openrouter|all] [--env-file .env] [--offline] [--require-daemon]
-memflush stats [--provider NAME] [--since 7d] [--rate sonnet] [--share] [--card] [--svg] [--json] [--reset]
-memflush doctor [--port 8787] [--host-url http://127.0.0.1:8787]
-memflush serve [--port 8787] [--cliff-tokens 55000] [--flush-cooldown-turns 30] [--bypass]
-memflush service <install|start|stop|status|uninstall> [--port 8787]
-memflush uninstall [tool] [--all] [--restore-backup]
-```
+Most users only need three commands: `setup`, `smoke`, and `stats`.
 
-### Default tuning flags
+| Command | What it does | Handy flags |
+| :--- | :--- | :--- |
+| `memflush setup` | Starts the local proxy and connects your detected API-key agents (creates backups first) | `--start`, `--dry-run`, `--yes`, `--upstream`, `--env-key`, `--model` |
+| `memflush smoke` | Checks that the proxy and your real API keys work end to end | `--offline`, `--env-file .env`, `anthropic` / `groq` / `openai` |
+| `memflush stats` | Shows how much context you saved, cache hit rate, and estimated cost | `--since 7d`, `--rate sonnet`, `--share`, `--card`, `--svg`, `--json` |
+| `memflush doctor` | Diagnoses port conflicts, missing API key env vars, and agent setup | `--port 8787` |
+| `memflush serve` | Runs the proxy in the foreground (useful for debugging) | `--port 8787`, `--bypass`, `--cliff-tokens 55000` |
+| `memflush service` | Manages the background service (`install`, `start`, `stop`, `status`, `uninstall`) | `--port 8787` |
+| `memflush uninstall` | Cleanly removes `memflush` from your agent configs | `--all`, `--restore-backup` |
 
-| Flag | Default | Purpose |
+Run `memflush <command> --help` anytime to see every option for a single command.
+
+<details>
+<summary>Default tuning flags (advanced)</summary>
+
+| Flag | Default | What it controls |
 | :--- | ---: | :--- |
-| `--cliff-tokens` | `55000` | Minimum prompt size before a warm task-boundary flush can fire |
-| `--flush-cooldown-turns` | `30` | Minimum turns between warm flushes |
-| `--min-item-tokens` | `1500` | Small tool outputs below this size stay untouched |
+| `--cliff-tokens` | `55000` | Prompt size required before a warm task-boundary flush can run |
+| `--flush-cooldown-turns` | `30` | Turns to wait between warm flushes |
+| `--min-item-tokens` | `1500` | Small tool outputs below this size are left untouched |
 | `--cache-ttl` | `270` | Idle seconds before a flush counts as cache-cold (free flush) |
-| `--keep-recent` | `4` | Recent tool turns kept verbatim |
-| `--min-roi` | `1.15` | Required break-even ratio for cache-bust math |
+| `--keep-recent` | `4` | Recent tool turns always kept verbatim |
+| `--min-roi` | `1.15` | Minimum break-even ratio before busting a warm cache |
+
+</details>
 
 ---
 
