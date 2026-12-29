@@ -1,57 +1,60 @@
 #!/usr/bin/env python3
-"""Render a clean, unhurried Ghostty (Vesper Obsidian) CLI demo GIF for memflush (mfl).
-
-Matches the exact Vesper Obsidian palette from ~/.config/ghostty/config:
-  1. mfl init opencode --upstream groq --env-key GROQ_API_KEY --model openai/gpt-oss-20b
-  2. mfl smoke groq --env-file .env
-  3. opencode --standalone -p "summarize src/proxy.rs in 2 lines"
-  4. mfl stats --rate groq
+"""Render crisp, mobile-readable Ghostty (Vesper Obsidian) demo assets for memflush (mfl).
 
 Produces:
-  - assets/demo/mfl-demo.gif         (960x560, shared palette, variable hold timings)
-  - assets/demo/mfl-demo-poster.png  (960x560 still frame of the final stats screen)
+  - assets/demo/mfl-demo.mp4         (1280x800, 30 FPS, H.264 yuv420p, +faststart, < 1 MB)
+  - assets/demo/mfl-demo.gif         (1280x800, 15 FPS, two-pass ffmpeg palette, loop=0, < 1.5 MB)
+  - assets/demo/mfl-demo-poster.png  (1280x800 lossless PNG of the final completed screen)
+
+Requires Pillow and ffmpeg on PATH.
 """
 
 from __future__ import annotations
 
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
-from typing import Iterable
 
 from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT_DIR = ROOT / "assets" / "demo"
 OUT_GIF = OUT_DIR / "mfl-demo.gif"
+OUT_MP4 = OUT_DIR / "mfl-demo.mp4"
 OUT_POSTER = OUT_DIR / "mfl-demo-poster.png"
 
 FONT_DIR = Path("/home/dev/.local/share/fonts/jetbrains-mono")
-F_REG = ImageFont.truetype(str(FONT_DIR / "JetBrainsMono-Regular.ttf"), 14)
-F_MED = ImageFont.truetype(str(FONT_DIR / "JetBrainsMono-Medium.ttf"), 14)
-F_BOLD = ImageFont.truetype(str(FONT_DIR / "JetBrainsMono-Bold.ttf"), 14)
-F_TITLE = ImageFont.truetype(str(FONT_DIR / "JetBrainsMono-Medium.ttf"), 13)
+FONT_SIZE = 21
+TITLE_SIZE = 16
+F_REG = ImageFont.truetype(str(FONT_DIR / "JetBrainsMono-Regular.ttf"), FONT_SIZE)
+F_MED = ImageFont.truetype(str(FONT_DIR / "JetBrainsMono-Medium.ttf"), FONT_SIZE)
+F_BOLD = ImageFont.truetype(str(FONT_DIR / "JetBrainsMono-Bold.ttf"), FONT_SIZE)
+F_TITLE = ImageFont.truetype(str(FONT_DIR / "JetBrainsMono-Medium.ttf"), TITLE_SIZE)
 
 # Exact Ghostty Vesper Obsidian palette (~/.config/ghostty/config)
 BG = (12, 12, 14)            # #0c0c0e
 BG_BAR = (20, 20, 24)        # #141418
-BORDER = (42, 42, 50)        # subtle frame border
+BORDER = (46, 46, 56)        # subtle window frame
 FG = (230, 230, 235)         # #e6e6eb
 WHITE = (255, 255, 255)      # #ffffff
-DIM = (128, 128, 140)
-MUTED = (82, 82, 94)         # #52525e (palette 8)
-RED = (255, 107, 139)        # #ff6b8b (palette 1)
-GREEN = (166, 226, 46)       # #a6e22e (palette 2)
-GREEN_B = (184, 242, 77)     # #b8f24d (palette 10)
-AMBER = (255, 203, 107)      # #ffcb6b (palette 3)
-PEACH = (255, 199, 153)      # #ffc799 (palette 11)
-BLUE = (112, 176, 255)       # #70b0ff (palette 4)
-CYAN = (86, 226, 198)        # #56e2c6 (palette 6)
-CYAN_B = (100, 216, 203)     # #64d8cb (palette 14)
+DIM = (138, 138, 152)
+MUTED = (82, 82, 94)         # #52525e
+RED = (255, 107, 139)        # #ff6b8b
+GREEN = (166, 226, 46)       # #a6e22e
+GREEN_B = (184, 242, 77)     # #b8f24d
+AMBER = (255, 203, 107)      # #ffcb6b
+PEACH = (255, 199, 153)      # #ffc799
+BLUE = (112, 176, 255)       # #70b0ff
+CYAN = (86, 226, 198)        # #56e2c6
 
-W, H = 960, 608
-BAR_H = 38
-PAD_X = 24
-PAD_TOP = 16
-LINE_H = 23
+# 16:10 canvas with generous padding and large readable typography
+W, H = 1280, 800
+BAR_H = 52
+PAD_X = 44
+PAD_TOP = 30
+LINE_H = 33
+FPS = 30
 
 Span = tuple[str, tuple[int, int, int], str]
 Line = list[Span]
@@ -70,33 +73,31 @@ def build_base() -> Image.Image:
     d = ImageDraw.Draw(img)
     d.rectangle((0, 0, W, BAR_H), fill=BG_BAR)
     d.line((0, BAR_H, W, BAR_H), fill=BORDER, width=1)
-    d.rectangle((0, 0, W - 1, H - 1), outline=BORDER, width=1)
+    d.rectangle((0, 0, W - 1, H - 1), outline=BORDER, width=2)
 
     cy = BAR_H // 2
     for i, col in enumerate((RED, AMBER, GREEN)):
-        cx = 20 + i * 18
-        d.ellipse((cx - 5, cy - 5, cx + 5, cy + 5), fill=col)
+        cx = 28 + i * 24
+        d.ellipse((cx - 7, cy - 7, cx + 7, cy + 7), fill=col)
 
-    title = "ghostty  |  memflush v0.3.0"
+    title = "ghostty | memflush v0.3.0"
     tw = d.textlength(title, font=F_TITLE)
-    d.text(((W - tw) / 2, cy - F_TITLE.size * 0.56), title, font=F_TITLE, fill=DIM)
+    d.text(((W - tw) / 2, cy - TITLE_SIZE * 0.62), title, font=F_TITLE, fill=DIM)
 
     right = "~/projects/memflush"
     rw = d.textlength(right, font=F_TITLE)
-    d.text((W - 20 - rw, cy - F_TITLE.size * 0.56), right, font=F_TITLE, fill=MUTED)
+    d.text((W - 28 - rw, cy - TITLE_SIZE * 0.62), right, font=F_TITLE, fill=MUTED)
     return img
 
 
 BASE_IMG = build_base()
-MAX_ROWS = (H - BAR_H - PAD_TOP - 16) // LINE_H
 
 
 def render_lines(lines: list[Line], cursor: tuple[int, float] | None = None) -> Image.Image:
     img = BASE_IMG.copy()
     d = ImageDraw.Draw(img)
-    visible = lines[-MAX_ROWS:]
     y = BAR_H + PAD_TOP
-    for r_idx, spans in enumerate(visible):
+    for r_idx, spans in enumerate(lines):
         x = PAD_X
         for text, col, weight in spans:
             f = font_for(weight)
@@ -104,7 +105,7 @@ def render_lines(lines: list[Line], cursor: tuple[int, float] | None = None) -> 
             x += d.textlength(text, font=f)
         if cursor is not None and r_idx == cursor[0]:
             cx = cursor[1]
-            d.rectangle((cx + 2, y + 2, cx + 10, y + 17), fill=WHITE)
+            d.rectangle((cx + 3, y + 2, cx + 15, y + FONT_SIZE + 4), fill=WHITE)
         y += LINE_H
     return img
 
@@ -114,145 +115,183 @@ def measure(spans: Line) -> float:
     return sum(tmp.textlength(t, font=font_for(w)) for t, _, w in spans)
 
 
+def build_frames() -> list[Image.Image]:
+    """Build exact 30 FPS timeline (~6.6s total, zero blank first frame)."""
+    frames: list[Image.Image] = []
+    lines: list[Line] = []
+    prompt: Line = [("memflush ", BLUE, "bold"), ("git:(main) ", PEACH, "reg"), ("$ ", GREEN, "bold")]
+
+    def hold(img: Image.Image, n_frames: int) -> None:
+        for _ in range(n_frames):
+            frames.append(img)
+
+    # Frame 1 MUST already show the terminal prompt and command (never blank).
+    cmd1 = 'opencode --standalone -p "explain src/proxy.rs in 2 lines"'
+    start_shown = "opencode "
+    cur0 = prompt + [(start_shown, WHITE, "med")]
+    hold(render_lines([cur0], cursor=(0, PAD_X + measure(cur0))), 6)  # 0.20s
+
+    # Fast snappy chunked reveal for the rest of cmd1 (~0.70s total, ~17ms/char feel).
+    rest1 = cmd1[len(start_shown):]
+    step = 3
+    for end in range(step, len(rest1) + step, step):
+        shown = start_shown + rest1[:end]
+        cur = prompt + [(shown, WHITE, "med")]
+        hold(render_lines([cur], cursor=(0, PAD_X + measure(cur))), 1)
+
+    lines.append(prompt + [(cmd1, WHITE, "med")])
+    hold(render_lines(lines), 10)  # 0.33s after pressing Enter
+
+    # OpenCode output appears quickly (~0.57s total).
+    model_line: Line = [
+        ("  model  ", DIM, "reg"),
+        ("memflush/openai/gpt-oss-20b ", CYAN, "reg"),
+        ("(groq via :8787)", DIM, "reg"),
+    ]
+    lines.append(model_line)
+    hold(render_lines(lines), 7)  # 0.23s
+    lines.append([])
+    lines.append([("  Loopback HTTP/1.1 proxy with route, method, and 32 MiB guards.", FG, "reg")])
+    hold(render_lines(lines), 5)  # 0.17s
+    lines.append([("  Streams SSE live, reads head+tail usage, fail-opens on bad JSON.", FG, "reg")])
+    lines.append([])
+    hold(render_lines(lines), 24)  # 0.80s pause before stats command
+
+    # Run `mfl stats --rate groq` snappily (~0.60s).
+    cmd2 = "mfl stats --rate groq"
+    row_idx = len(lines)
+    for end in range(2, len(cmd2) + 2, 2):
+        shown = cmd2[:end]
+        cur = prompt + [(shown, WHITE, "med")]
+        hold(render_lines(lines + [cur], cursor=(row_idx, PAD_X + measure(cur))), 1)
+    cur_end = prompt + [(cmd2, WHITE, "med")]
+    hold(render_lines(lines + [cur_end], cursor=(row_idx, PAD_X + measure(cur_end))), 6)
+
+    lines.append(prompt + [(cmd2, WHITE, "med")])
+    hold(render_lines(lines), 8)  # 0.27s before table snaps in
+
+    # Render the full stats table immediately (no slow line-by-line crawl).
+    rule = "-" * 68
+    stats_lines: list[Line] = [
+        [("memflush v0.3.0 | proxy summary", CYAN, "bold")],
+        [(rule, MUTED, "reg")],
+        [("  Requests   ", DIM, "reg"), ("        18", FG, "reg"), ("     Raw payload   ", DIM, "reg"), ("    1.4 MB", FG, "reg")],
+        [("  Flushes    ", DIM, "reg"), ("1 (0 free)", FG, "reg"), ("     Sent payload  ", DIM, "reg"), ("  890.2 KB", FG, "reg")],
+        [("  Sticky     ", DIM, "reg"), ("         9", GREEN_B, "reg"), ("     Trimmed       ", DIM, "reg"), ("  543.4 KB", FG, "reg")],
+        [("  Evicted    ", DIM, "reg"), ("     23.8K", FG, "reg"), ("     Cache hit     ", DIM, "reg"), ("     88.4%", GREEN_B, "bold")],
+        [("  Est. net   ", DIM, "reg"), ("     $0.03", GREEN_B, "bold"), ("     Payload cut   ", DIM, "reg"), ("####------", GREEN, "reg"), (" 37.9%", GREEN_B, "bold")],
+        [("  Guards     ", DIM, "reg"), ("gate_skips=6  passthrough=2  fail_opens=0", FG, "reg")],
+        [(rule, MUTED, "reg")],
+        [("  Provider   Reqs Flush Sticky      Raw       Out  Cache%  Cut", DIM, "reg")],
+        [("  groq       ", WHITE, "bold"), ("  18     1      9   1.4 MB  890.2 KB   88.4%  ", FG, "reg"), ("###---", GREEN, "reg"), ("  38%", GREEN_B, "bold")],
+        [(rule, MUTED, "reg")],
+        [("  Live proxy ", CYAN, "reg"), ("sessions=1  cliff=55000  cooldown=30t  fail_opens=0", FG, "reg")],
+    ]
+    lines.extend(stats_lines)
+    final_img = render_lines(lines)
+    # Hold the completed stats screen for 3.0s (90 frames @ 30 FPS).
+    hold(final_img, 90)
+
+    return frames
+
+
 def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    frames: list[tuple[Image.Image, int]] = []
-    lines: list[Line] = []
+    frames = build_frames()
+    duration_s = len(frames) / FPS
 
-    def snap(ms: int) -> None:
-        frames.append((render_lines(lines), ms))
+    # Save lossless poster PNG from the final frame.
+    frames[-1].save(OUT_POSTER, optimize=True)
 
-    def clear() -> None:
-        lines.clear()
+    tmp_dir = Path(tempfile.mkdtemp(prefix="mfl-demo-frames-"))
+    try:
+        # Deduplicate saves by caching identical consecutive image objects.
+        last_img = None
+        last_path = None
+        for idx, im in enumerate(frames):
+            out = tmp_dir / f"frame_{idx:04d}.png"
+            if im is last_img and last_path is not None:
+                out.hardlink_to(last_path)
+            else:
+                im.save(out)
+                last_img = im
+                last_path = out
 
-    def type_cmd(cmd: str, char_ms: int = 44, hold_ms: int = 450) -> None:
-        # Clean zsh-style prompt matching Vesper Obsidian colors
-        prefix: Line = [("memflush ", BLUE, "bold"), ("git:(main) ", PEACH, "reg"), ("$ ", GREEN, "bold")]
-        for i in range(1, len(cmd) + 1):
-            cur: Line = prefix + [(cmd[:i], WHITE, "med")]
-            full = lines + [cur]
-            row_idx = min(len(full), MAX_ROWS) - 1
-            cx = PAD_X + measure(cur)
-            frames.append((render_lines(full, cursor=(row_idx, cx)), char_ms))
-        lines.append(prefix + [(cmd, WHITE, "med")])
-        snap(hold_ms)
+        pattern = str(tmp_dir / "frame_%04d.png")
 
-    def emit(new_lines: Iterable[Line], step_ms: int = 135, pause_ms: int = 0) -> None:
-        for ln in new_lines:
-            lines.append(ln)
-            snap(step_ms)
-        if pause_ms:
-            snap(pause_ms)
+        # 1. Crisp 30 FPS H.264 MP4 (< 1 MB)
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-loglevel",
+                "error",
+                "-framerate",
+                str(FPS),
+                "-i",
+                pattern,
+                "-c:v",
+                "libx264",
+                "-preset",
+                "slow",
+                "-crf",
+                "22",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                str(OUT_MP4),
+            ],
+            check=True,
+        )
 
-    # Scene 1: Set up OpenCode with Groq via mfl init
-    snap(650)
-    type_cmd("mfl init opencode --upstream groq --env-key GROQ_API_KEY \\", char_ms=34, hold_ms=160)
-    lines.append([("  --model openai/gpt-oss-20b", WHITE, "med")])
-    snap(480)
-    emit(
-        [
-            [("  opencode ", WHITE, "med"), ("existing    ", DIM, "reg"), ("GROQ_API_KEY: set", GREEN, "reg")],
-            [("  proxy    ", WHITE, "med"), ("started on http://127.0.0.1:8787 (systemd)", GREEN, "reg")],
-            [("  opencode ", WHITE, "med"), ("configured -> ~/.config/opencode/opencode.json ", FG, "reg"), ("(backup saved)", DIM, "reg")],
-            [],
-            [("Done:", WHITE, "bold")],
-            [("  agents   ", DIM, "reg"), ("opencode", FG, "reg")],
-            [("  proxy    ", DIM, "reg"), ("http://127.0.0.1:8787", CYAN, "reg")],
-            [("  next     ", DIM, "reg"), ("mfl smoke", GREEN_B, "med")],
-            [],
-        ],
-        step_ms=150,
-        pause_ms=1900,
+        # 2. Two-pass 15 FPS palette GIF (< 1.5 MB, loop=0)
+        palette = str(tmp_dir / "palette.png")
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-loglevel",
+                "error",
+                "-framerate",
+                str(FPS),
+                "-i",
+                pattern,
+                "-vf",
+                "fps=15,palettegen=max_colors=64:stats_mode=diff",
+                palette,
+            ],
+            check=True,
+        )
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-loglevel",
+                "error",
+                "-framerate",
+                str(FPS),
+                "-i",
+                pattern,
+                "-i",
+                palette,
+                "-lavfi",
+                "fps=15 [x]; [x][1:v] paletteuse=dither=none:diff_mode=rectangle",
+                "-loop",
+                "0",
+                str(OUT_GIF),
+            ],
+            check=True,
+        )
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    print(
+        f"Rendered {len(frames)} frames ({duration_s:.2f}s @ {FPS} FPS):\n"
+        f"  {OUT_GIF.name}: {OUT_GIF.stat().st_size / 1024:.1f} KB\n"
+        f"  {OUT_MP4.name}: {OUT_MP4.stat().st_size / 1024:.1f} KB\n"
+        f"  {OUT_POSTER.name}: {OUT_POSTER.stat().st_size / 1024:.1f} KB"
     )
-
-    # Scene 2: Verify live proxy and Groq TLS + SSE routes
-    type_cmd("mfl smoke groq --env-file .env", char_ms=42, hold_ms=480)
-    emit(
-        [
-            [("mfl smoke (v0.3.0)", CYAN, "bold")],
-            [("  target: http://127.0.0.1:8787 (live daemon)", DIM, "reg")],
-            [],
-            [("Local proxy checks:", WHITE, "bold")],
-            [("  [PASS] ", GREEN_B, "bold"), ("GET /__memflush/health -> HTTP 200", FG, "reg")],
-            [("  [PASS] ", GREEN_B, "bold"), ("GET /__memflush/stats -> HTTP 200", FG, "reg")],
-            [("  [PASS] ", GREEN_B, "bold"), ("POST /v1/not-a-route -> HTTP 404 (fail-closed)", FG, "reg")],
-            [("  [PASS] ", GREEN_B, "bold"), ("TRACE /v1/messages -> HTTP 405 (method guard)", FG, "reg")],
-            [],
-            [("Live upstream TLS + SSE checks:", WHITE, "bold")],
-            [("  [PASS] ", GREEN_B, "bold"), ("groq /chat/completions (openai/gpt-oss-20b) -> HTTP 200, 16 SSE (716 ms)", FG, "reg")],
-            [("  [PASS] ", GREEN_B, "bold"), ("groq /responses passthrough -> HTTP 200, 41 SSE (424 ms)", FG, "reg")],
-            [],
-            [("Summary: ", WHITE, "bold"), ("6 passed, 0 skipped, 0 failed", GREEN_B, "bold")],
-        ],
-        step_ms=145,
-        pause_ms=2300,
-    )
-
-    # Scene 3: Run a real OpenCode prompt through mfl + Groq, then check mfl stats
-    clear()
-    snap(450)
-    type_cmd('opencode --standalone -p "explain src/proxy.rs in 2 lines"', char_ms=40, hold_ms=650)
-    emit(
-        [
-            [("  model  ", DIM, "reg"), ("memflush/openai/gpt-oss-20b ", CYAN, "reg"), ("(via 127.0.0.1:8787/p/groq/openai/v1)", DIM, "reg")],
-            [],
-            [("  src/proxy.rs runs a loopback HTTP/1.1 reverse proxy with strict route,", FG, "reg")],
-            [("  method, and 32 MiB size guards before forwarding to Anthropic or OpenAI.", FG, "reg")],
-            [("  It streams SSE responses live, captures head+tail usage tokens, and", FG, "reg")],
-            [("  fail-opens to raw bytes if JSON parsing ever fails.", FG, "reg")],
-            [],
-        ],
-        step_ms=180,
-        pause_ms=2100,
-    )
-
-    # Scene 4: Show mfl stats cleanly with generous hold so every number is readable
-    type_cmd("mfl stats --rate groq", char_ms=48, hold_ms=520)
-    rule = "--------------------------------------------------------------------"
-    emit(
-        [
-            [("memflush v0.3.0 | proxy summary", CYAN, "bold")],
-            [(rule, MUTED, "reg")],
-            [("  Requests   ", DIM, "reg"), ("        18", FG, "reg"), ("      Raw payload   ", DIM, "reg"), ("    1.4 MB", FG, "reg")],
-            [("  Flushes    ", DIM, "reg"), ("1 (0 free)", FG, "reg"), ("      Sent payload  ", DIM, "reg"), ("  890.2 KB", FG, "reg")],
-            [("  Sticky     ", DIM, "reg"), ("         9", GREEN_B, "reg"), ("      Trimmed       ", DIM, "reg"), ("  543.4 KB", FG, "reg")],
-            [("  Evicted    ", DIM, "reg"), ("     23.8K", FG, "reg"), ("      Cache hit     ", DIM, "reg"), ("     88.4%", GREEN_B, "bold")],
-            [("  Est. net   ", DIM, "reg"), ("     $0.03", GREEN_B, "bold"), ("      Payload cut   ", DIM, "reg"), ("####------", GREEN, "reg"), (" 37.9%", GREEN_B, "bold")],
-            [("  Guards     ", DIM, "reg"), ("gate_skips=6  passthrough=2  fail_opens=0", FG, "reg")],
-            [(rule, MUTED, "reg")],
-            [("  Provider     Reqs Flush Sticky       Raw       Out  Cache%  Cut", DIM, "reg")],
-            [("  groq         ", WHITE, "bold"), ("  18     1      9    1.4 MB  890.2 KB   88.4%  ", FG, "reg"), ("###-----", GREEN, "reg"), ("  38%", GREEN_B, "bold")],
-            [(rule, MUTED, "reg")],
-            [("  Live proxy ", CYAN, "reg"), ("sessions=1  cliff=55000  cooldown=30t  fail_opens=0  bypass=false", FG, "reg")],
-        ],
-        step_ms=135,
-        pause_ms=3600,
-    )
-
-    # Save poster frame of the final stats screen
-    poster = frames[-1][0]
-    poster.save(OUT_POSTER, optimize=True)
-
-    # Shared global palette across all scenes for crisp, tiny GIF output
-    sample = Image.new("RGB", (W, H * 2), BG)
-    sample.paste(frames[len(frames) // 2][0], (0, 0))
-    sample.paste(frames[-1][0], (0, H))
-    shared_pal = sample.quantize(colors=64, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
-
-    pil_imgs = [im.quantize(palette=shared_pal, dither=Image.Dither.NONE) for im, _ in frames]
-    durations = [dur for _, dur in frames]
-    pil_imgs[0].save(
-        OUT_GIF,
-        save_all=True,
-        append_images=pil_imgs[1:],
-        duration=durations,
-        loop=0,
-        optimize=True,
-        disposal=1,
-    )
-    total_s = sum(durations) / 1000.0
-    print(f"Wrote {OUT_GIF} ({OUT_GIF.stat().st_size / 1024:.1f} KB, {len(frames)} frames, {total_s:.1f}s)")
-    print(f"Wrote {OUT_POSTER} ({OUT_POSTER.stat().st_size / 1024:.1f} KB)")
 
 
 if __name__ == "__main__":
