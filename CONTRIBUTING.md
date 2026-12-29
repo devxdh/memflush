@@ -1,6 +1,6 @@
 # Contributing to `memflush`
 
-Thanks for helping improve `memflush`. Read [AGENTS.md](./AGENTS.md) for the non-negotiable wire-format, config-patching, and API-key-only invariants before making changes.
+Thanks for helping improve `memflush`. Read [ARCHITECTURE.md](./ARCHITECTURE.md) for how the proxy works and [AGENTS.md](./AGENTS.md) for the non-negotiable wire-format, config-patching, and API-key-only invariants before making changes.
 
 ---
 

@@ -62,6 +62,7 @@ const SKIP_RESP_HEADERS: &[&str] = &[
 ];
 const MAX_REQ_BYTES: usize = 32 * 1024 * 1024;
 
+/// Upstream base URLs for each supported API-key provider.
 #[derive(Debug, Clone)]
 pub struct Upstreams {
     pub anthropic: String,
@@ -81,6 +82,7 @@ impl Default for Upstreams {
     }
 }
 
+/// How a matched route handles the request body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouteMode {
     /// Apply deterministic masking + sticky stubs on JSON request body.
@@ -89,6 +91,7 @@ pub enum RouteMode {
     Passthrough,
 }
 
+/// Resolved upstream URL and handling mode for one incoming HTTP path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteTarget {
     pub mode: RouteMode,
@@ -247,6 +250,7 @@ pub fn join_url(base: &str, fwd_path: &str, query: Option<&str>) -> String {
     full
 }
 
+/// Local loopback HTTP/1.1 proxy server sharing one [`MaskCore`] and [`ureq::Agent`].
 pub struct ProxyServer {
     pub core: Arc<MaskCore>,
     pub upstreams: Arc<Upstreams>,
@@ -279,6 +283,7 @@ impl ProxyServer {
         self
     }
 
+    /// Binds a TCP listener on `host:port` and serves requests forever.
     pub fn bind_and_serve(self: Arc<Self>, host: &str, port: u16) -> std::io::Result<()> {
         let listener = TcpListener::bind((host, port))?;
         eprintln!(
@@ -288,6 +293,7 @@ impl ProxyServer {
         self.serve_listener(listener)
     }
 
+    /// Serves incoming connections from an already-bound listener (handy for tests).
     pub fn serve_listener(self: Arc<Self>, listener: TcpListener) -> std::io::Result<()> {
         for incoming in listener.incoming() {
             match incoming {
@@ -608,6 +614,13 @@ impl ProxyServer {
 
         let mut prompt_tokens = 0usize;
         let mut cached_tokens = 0usize;
+        let ev_name = if did_fail_open {
+            "fail_open"
+        } else if matches!(route.mode, RouteMode::Passthrough) {
+            "passthrough"
+        } else {
+            mask_event.as_str()
+        };
 
         if is_sse {
             write!(stream, "HTTP/1.1 {status} {reason}\r\n")?;
@@ -648,8 +661,6 @@ impl ProxyServer {
                 write!(stream, "\r\n")?;
                 stream.flush()?;
             }
-            write!(stream, "0\r\n\r\n")?;
-            stream.flush()?;
 
             if let Some(p) = usage_provider {
                 let (pt_t, ct_t) = extract_usage(p, &tail);
@@ -664,6 +675,27 @@ impl ProxyServer {
                 self.core
                     .record_usage(&sess_key, prompt_tokens, cached_tokens);
             }
+
+            // Record stats before sending the terminal chunk so readers inspecting
+            // `stats.tsv` immediately after EOF never race the writer thread.
+            if let Some(ref stats_path) = self.stats_path {
+                let _ = record_event_to_path(
+                    stats_path,
+                    &StatEvent {
+                        provider: provider_label,
+                        event: ev_name,
+                        raw_bytes,
+                        out_bytes,
+                        evicted_tokens,
+                        suffix_busted,
+                        prompt_tokens,
+                        cached_tokens,
+                    },
+                );
+            }
+
+            write!(stream, "0\r\n\r\n")?;
+            stream.flush()?;
         } else {
             let mut body = Vec::new();
             resp.body_mut().as_reader().read_to_end(&mut body)?;
@@ -673,6 +705,24 @@ impl ProxyServer {
                 prompt_tokens = pt;
                 cached_tokens = ct;
                 self.core.record_usage(&sess_key, pt, ct);
+            }
+
+            // Record stats before flushing the response so callers that inspect
+            // `stats.tsv` right after receiving HTTP 200 never see a stale row count.
+            if let Some(ref stats_path) = self.stats_path {
+                let _ = record_event_to_path(
+                    stats_path,
+                    &StatEvent {
+                        provider: provider_label,
+                        event: ev_name,
+                        raw_bytes,
+                        out_bytes,
+                        evicted_tokens,
+                        suffix_busted,
+                        prompt_tokens,
+                        cached_tokens,
+                    },
+                );
             }
 
             write!(stream, "HTTP/1.1 {status} {reason}\r\n")?;
@@ -686,29 +736,6 @@ impl ProxyServer {
             )?;
             stream.write_all(&body)?;
             stream.flush()?;
-        }
-
-        if let Some(ref stats_path) = self.stats_path {
-            let ev_name = if did_fail_open {
-                "fail_open"
-            } else if matches!(route.mode, RouteMode::Passthrough) {
-                "passthrough"
-            } else {
-                mask_event.as_str()
-            };
-            let _ = record_event_to_path(
-                stats_path,
-                &StatEvent {
-                    provider: provider_label,
-                    event: ev_name,
-                    raw_bytes,
-                    out_bytes,
-                    evicted_tokens,
-                    suffix_busted,
-                    prompt_tokens,
-                    cached_tokens,
-                },
-            );
         }
 
         Ok(())

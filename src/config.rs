@@ -1,8 +1,13 @@
-//! Non-destructive configuration patchers, timestamped backups, and rollback
-//! manifest for API-key / BYOK coding agents.
+//! Safe config patchers, timestamped backups, and rollback manifest for
+//! API-key / BYOK coding agents.
 //!
-//! Strictly avoids reading or modifying OAuth subscription token stores
-//! (e.g., `~/.claude/.credentials.json`, `~/.codex/auth.json`).
+//! Rules followed by every patcher:
+//! - Never read or overwrite consumer OAuth files (`~/.claude/.credentials.json`,
+//!   `~/.codex/auth.json`, or OS Keychains).
+//! - Store environment-variable references only (`$VAR`, `${VAR}`, `env_key`),
+//!   never raw API keys.
+//! - Back up existing files as `.bak.<UTC>` before replacing them atomically.
+//! - Refuse to rewrite JSONC/JSON5 files with comments so user notes stay intact.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -245,6 +250,9 @@ pub fn backup_file(path: &Path) -> Result<Option<PathBuf>, String> {
     Ok(Some(bak))
 }
 
+/// Writes `data` atomically using a unique temp file and preserves existing permissions.
+///
+/// Using `<pid>.<seq>` prevents collisions when two threads write at the same time.
 pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
@@ -803,6 +811,7 @@ pub fn unpatch_openclaw_config(existing: &str, provider_id: &str) -> Result<Stri
     Ok(format!("{out}\n"))
 }
 
+/// Patches the given agent config file while keeping unrelated keys intact.
 pub fn patch_harness(
     harness: Harness,
     existing: Option<&str>,
@@ -818,6 +827,7 @@ pub fn patch_harness(
     }
 }
 
+/// Removes `mfl`-managed entries from the given agent config file.
 pub fn unpatch_harness(
     harness: Harness,
     existing: &str,

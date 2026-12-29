@@ -24,6 +24,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// Options passed to `mfl init` (alias: `mfl setup`).
 #[derive(Debug, Clone)]
 pub struct SetupArgs {
     pub harness: Option<Harness>,
@@ -61,6 +62,7 @@ impl Default for SetupArgs {
     }
 }
 
+/// Returns the user's home directory (`HOME` on Unix, `USERPROFILE` on Windows).
 pub fn home_dir() -> Result<PathBuf, String> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -68,6 +70,7 @@ pub fn home_dir() -> Result<PathBuf, String> {
         .ok_or_else(|| "HOME / USERPROFILE environment variable is not set".to_string())
 }
 
+/// Searches `PATH` for an executable matching `name`.
 pub fn find_binary_in_path(name: &str) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {
@@ -88,6 +91,7 @@ pub fn find_binary_in_path(name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Probes each supported agent to see whether its binary or config file exists.
 pub fn detect_installed_harnesses(home: &Path) -> Vec<(Harness, Option<PathBuf>, bool)> {
     Harness::ALL
         .iter()
@@ -99,6 +103,7 @@ pub fn detect_installed_harnesses(home: &Path) -> Vec<(Harness, Option<PathBuf>,
         .collect()
 }
 
+/// Calls `GET /__memflush/stats` with a short timeout to check if `mfl` is running.
 pub fn check_proxy_health(host_url: &str) -> Result<serde_json::Value, String> {
     let url = format!("{}/__memflush/stats", host_url.trim_end_matches('/'));
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -195,6 +200,9 @@ fn harness_config_status(home: &Path, h: Harness, exists: bool) -> &'static str 
     if wired { "configured" } else { "existing" }
 }
 
+/// Runs `mfl init`: shows detected agents and key status, starts the background
+/// service by default (unless `--no-start` or `--dry-run`), patches configs
+/// safely, and prints a tight 3-line summary.
 pub fn run_setup(args: SetupArgs) -> Result<(), String> {
     let home = home_dir()?;
     let detected = detect_installed_harnesses(&home);
@@ -462,6 +470,8 @@ fn parse_port_from_url(url: &str) -> Option<u16> {
         .and_then(|(_, p)| p.parse::<u16>().ok())
 }
 
+/// Installs, starts, stops, inspects, or removes the user background service
+/// (`systemd --user` on Linux, `launchd` on macOS).
 pub fn run_service(
     action: &str,
     port: u16,
@@ -691,6 +701,8 @@ fn run_live_smoke(
     Ok(format!("HTTP 200 (stream_data={has_sse})"))
 }
 
+/// Prints a quick health report: binary location, proxy status, API key presence
+/// (never values), agent wiring, managed backups, and suggested next commands.
 pub fn run_doctor(host_url: &str, no_color: bool) -> Result<(), String> {
     let home = home_dir()?;
     let p = Palette::for_stdout(no_color);
@@ -877,6 +889,7 @@ pub fn run_doctor(host_url: &str, no_color: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Options passed to `mfl stats`.
 #[derive(Debug, Clone)]
 pub struct StatsArgs {
     pub provider: Option<String>,
@@ -914,6 +927,7 @@ impl Default for StatsArgs {
     }
 }
 
+/// Prints local savings as a terminal card, Markdown snippet, JSON, or SVG/PNG card.
 pub fn run_stats(args: StatsArgs) -> Result<(), String> {
     let path = default_stats_path();
     if args.reset {
@@ -996,6 +1010,7 @@ pub fn run_stats(args: StatsArgs) -> Result<(), String> {
     Ok(())
 }
 
+/// Options passed to `mfl smoke`.
 #[derive(Debug, Clone)]
 pub struct SmokeArgs {
     pub provider: Option<String>,
@@ -1071,6 +1086,8 @@ fn lookup_key(name: &str, file_env: &HashMap<String, String>) -> Option<String> 
     file_env.get(name).cloned()
 }
 
+/// Runs offline proxy contract checks and optional live TLS + SSE upstream probes.
+/// Reuses a running daemon when available, or spawns a temporary loopback proxy.
 pub fn run_smoke(args: SmokeArgs) -> Result<(), String> {
     let p = Palette::for_stdout(args.no_color);
     let file_env = match &args.env_file {
@@ -1535,6 +1552,7 @@ fn report_live_probe(
     }
 }
 
+/// Removes `mfl` entries from agent configs or restores saved `.bak.<UTC>` backups.
 pub fn run_uninstall(
     harness: Option<Harness>,
     all: bool,
