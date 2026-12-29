@@ -11,8 +11,11 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static SESSION_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Pricing tuple: `(fresh_or_write_per_1m, cache_read_per_1m, output_per_1m)`.
 #[derive(Debug, Clone, Copy)]
@@ -195,18 +198,22 @@ impl MaskCore {
         }
     }
 
+    fn lock_inner(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn inc_requests(&self) {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.lock_inner();
         g.requests += 1;
     }
 
     pub fn inc_fail_opens(&self) {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.lock_inner();
         g.fail_opens += 1;
     }
 
     pub fn stats(&self) -> ProxyStats {
-        let g = self.inner.lock().unwrap();
+        let g = self.lock_inner();
         ProxyStats {
             requests: g.requests,
             active_sessions: g.sessions.len(),
@@ -229,7 +236,7 @@ impl MaskCore {
         if session_key.is_empty() || prompt_tok == 0 {
             return;
         }
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.lock_inner();
         if let Some(st) = g.sessions.get_mut(session_key) {
             st.last_prompt_tok = prompt_tok;
             st.last_cached_tok = cached_tok;
@@ -297,13 +304,22 @@ impl MaskCore {
         if let Some(parent) = p.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let tmp = p.with_extension(format!("tmp.{}", std::process::id()));
+        let seq = SESSION_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = p.with_extension(format!("tmp.{}.{seq}", std::process::id()));
         if let Ok(data) = serde_json::to_vec(st)
             && std::fs::write(&tmp, data).is_ok()
         {
             set_mode_600(&tmp);
             let _ = std::fs::rename(&tmp, &p);
         }
+    }
+
+    fn prune_expired_sessions(&self, sessions: &mut HashMap<String, SessionState>, now: f64) {
+        if sessions.len() <= 64 {
+            return;
+        }
+        let ttl = self.cfg.state_ttl_secs as f64;
+        sessions.retain(|_, st| now - st.last_seen <= ttl);
     }
 
     fn active_rate_card(&self, provider: ProviderKind) -> RateCard {
@@ -365,7 +381,7 @@ impl MaskCore {
     #[allow(clippy::type_complexity)]
     fn select_optimal_cut(
         &self,
-        messages: &[Value],
+        msg_toks: &[usize],
         cand_resps: &[(usize, String, String, usize)],
         cand_args: &[(usize, String, Value, usize)],
         provider: ProviderKind,
@@ -388,22 +404,27 @@ impl MaskCore {
             return None;
         }
 
-        let msg_toks: Vec<usize> = messages.iter().map(est_tokens).collect();
-        let mut suf = vec![0usize; messages.len() + 1];
-        for i in (0..messages.len()).rev() {
+        let mut suf = vec![0usize; msg_toks.len() + 1];
+        for i in (0..msg_toks.len()).rev() {
             suf[i] = suf[i + 1] + msg_toks[i];
         }
 
         let rc = self.active_rate_card(provider);
         let h = self.horizon(st.turn_count, st.evictions) as f64;
         let mut best_net = -1.0_f64;
-        let mut best = None;
+        let mut best_choice: Option<(usize, usize, usize)> = None;
 
         for s_mi in starts {
-            let sub_r: Vec<_> = cand_resps.iter().filter(|c| c.0 >= s_mi).cloned().collect();
-            let sub_a: Vec<_> = cand_args.iter().filter(|c| c.0 >= s_mi).cloned().collect();
-            let evict: usize =
-                sub_r.iter().map(|c| c.3).sum::<usize>() + sub_a.iter().map(|c| c.3).sum::<usize>();
+            let evict: usize = cand_resps
+                .iter()
+                .filter(|c| c.0 >= s_mi)
+                .map(|c| c.3)
+                .sum::<usize>()
+                + cand_args
+                    .iter()
+                    .filter(|c| c.0 >= s_mi)
+                    .map(|c| c.3)
+                    .sum::<usize>();
             let surv_suffix = suf[s_mi].saturating_sub(evict);
             if !self.should_fire_gate(
                 provider,
@@ -426,10 +447,21 @@ impl MaskCore {
             };
             if net > best_net {
                 best_net = net;
-                best = Some((sub_r, sub_a, evict, surv_suffix));
+                best_choice = Some((s_mi, evict, surv_suffix));
             }
         }
-        best
+        let (best_mi, evict, surv_suffix) = best_choice?;
+        let sub_r: Vec<_> = cand_resps
+            .iter()
+            .filter(|c| c.0 >= best_mi)
+            .cloned()
+            .collect();
+        let sub_a: Vec<_> = cand_args
+            .iter()
+            .filter(|c| c.0 >= best_mi)
+            .cloned()
+            .collect();
+        Some((sub_r, sub_a, evict, surv_suffix))
     }
 
     pub fn transform_anthropic(
@@ -459,8 +491,9 @@ impl MaskCore {
             };
         }
 
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.lock_inner();
         let now = now_secs();
+        self.prune_expired_sessions(&mut g.sessions, now);
         let loaded = if !g.sessions.contains_key(&key) {
             self.load_session_from_disk(&key)
         } else {
@@ -485,7 +518,7 @@ impl MaskCore {
         // 1. Reapply previously committed sticky stubs so prefix stays byte-identical.
         // Only mutates `input` / `content` keys, preserving sibling `cache_control` verbatim.
         let mut changed = false;
-        let mut tool_meta: HashMap<String, (String, Map<String, Value>)> = HashMap::new();
+        let mut tool_meta: HashMap<String, ToolMeta> = HashMap::new();
         for msg in messages.iter_mut() {
             if let Some(blks) = msg.get_mut("content").and_then(Value::as_array_mut) {
                 for blk in blks.iter_mut() {
@@ -499,19 +532,15 @@ impl MaskCore {
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_string();
-                        let tname = obj
-                            .get("name")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        if !tid.is_empty()
-                            && let Some(targs) = obj.get("input").and_then(Value::as_object)
-                        {
-                            tool_meta.insert(tid.clone(), (tname, targs.clone()));
-                        }
-                        if let Some(stub) = st.arg_stubs.get(&tid) {
-                            obj.insert("input".to_string(), stub.clone());
-                            changed = true;
+                        if !tid.is_empty() {
+                            let tname = obj.get("name").and_then(Value::as_str).unwrap_or("");
+                            if let Some(targs) = obj.get("input").and_then(Value::as_object) {
+                                tool_meta.insert(tid.clone(), ToolMeta::from_args(tname, targs));
+                            }
+                            if let Some(stub) = st.arg_stubs.get(&tid) {
+                                obj.insert("input".to_string(), stub.clone());
+                                changed = true;
+                            }
                         }
                     } else if btype == "tool_result" {
                         let tid = obj
@@ -519,7 +548,9 @@ impl MaskCore {
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_string();
-                        if let Some(stub) = st.resp_stubs.get(&tid) {
+                        if !tid.is_empty()
+                            && let Some(stub) = st.resp_stubs.get(&tid)
+                        {
                             obj.insert("content".to_string(), Value::String(stub.clone()));
                             changed = true;
                         }
@@ -556,7 +587,8 @@ impl MaskCore {
             };
         }
 
-        let est_active = sys_tok + messages.iter().map(est_tokens).sum::<usize>();
+        let msg_toks: Vec<usize> = messages.iter().map(est_tokens).collect();
+        let est_active = sys_tok + msg_toks.iter().sum::<usize>();
         let active_tok = est_active.max(st.last_prompt_tok);
         if !cache_is_cold && (active_tok < self.cfg.cliff_tokens || self.in_cooldown(st)) {
             st.gate_skips += 1;
@@ -637,8 +669,7 @@ impl MaskCore {
                         && let Some(targs) = blk.get("input").and_then(Value::as_object)
                     {
                         let stub = stub_edit_args(canon_tool(tname), targs);
-                        let saved = est_tokens(&Value::Object(targs.clone()))
-                            .saturating_sub(est_tokens(&stub));
+                        let saved = est_obj_tokens(targs).saturating_sub(est_tokens(&stub));
                         if saved >= self.cfg.min_edit_arg_tokens {
                             cand_args.push((mi, tid.to_string(), stub, saved));
                         }
@@ -647,12 +678,14 @@ impl MaskCore {
                     let tid = blk.get("tool_use_id").and_then(Value::as_str).unwrap_or("");
                     if !tid.is_empty() && !st.resp_stubs.contains_key(tid) {
                         let raw_c = blk.get("content").unwrap_or(&Value::Null);
-                        let (tname, targs) = tool_meta
-                            .get(tid)
-                            .map(|(n, a)| (n.as_str(), canon_args(a)))
-                            .unwrap_or(("tool", Map::new()));
                         let raw_str = flatten_anthropic_content(raw_c);
-                        let stub_str = stub_tool_response(canon_tool(tname), &targs, &raw_str);
+                        let stub_str = match tool_meta.get(tid) {
+                            Some(m) => m.stub_response(&raw_str),
+                            None => format!(
+                                "[masked tool result ({}B)]",
+                                raw_str.len().saturating_add(13)
+                            ),
+                        };
                         let saved = est_tokens(raw_c).saturating_sub(est_str_tokens(&stub_str));
                         if saved >= self.cfg.min_item_tokens {
                             cand_resps.push((mi, tid.to_string(), stub_str, saved));
@@ -663,7 +696,7 @@ impl MaskCore {
         }
 
         let Some((sel_resps, sel_args, total_evict, surv_suffix)) = self.select_optimal_cut(
-            messages,
+            &msg_toks,
             &cand_resps,
             &cand_args,
             ProviderKind::Anthropic,
@@ -773,8 +806,9 @@ impl MaskCore {
             };
         }
 
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.lock_inner();
         let now = now_secs();
+        self.prune_expired_sessions(&mut g.sessions, now);
         let loaded = if !g.sessions.contains_key(&key) {
             self.load_session_from_disk(&key)
         } else {
@@ -797,7 +831,7 @@ impl MaskCore {
             self.cfg.cache_ttl_secs > 0 && idle_secs >= self.cfg.cache_ttl_secs as f64;
 
         let mut changed = false;
-        let mut tool_meta: HashMap<String, (String, Map<String, Value>)> = HashMap::new();
+        let mut tool_meta: HashMap<String, ToolMeta> = HashMap::new();
         for msg in messages.iter_mut() {
             let role = msg.get("role").and_then(Value::as_str).unwrap_or("");
             if role == "assistant" {
@@ -811,19 +845,14 @@ impl MaskCore {
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .to_string();
-                        if let Some(fn_obj) =
-                            tc_obj.get_mut("function").and_then(Value::as_object_mut)
+                        if !tid.is_empty()
+                            && let Some(fn_obj) =
+                                tc_obj.get_mut("function").and_then(Value::as_object_mut)
                         {
-                            let tname = fn_obj
-                                .get("name")
-                                .and_then(Value::as_str)
-                                .unwrap_or("")
-                                .to_string();
+                            let tname = fn_obj.get("name").and_then(Value::as_str).unwrap_or("");
                             let targs =
                                 safe_json_obj(fn_obj.get("arguments").unwrap_or(&Value::Null));
-                            if !tid.is_empty() {
-                                tool_meta.insert(tid.clone(), (tname, targs));
-                            }
+                            tool_meta.insert(tid.clone(), ToolMeta::from_args(tname, &targs));
                             if let Some(stub) = st.arg_stubs.get(&tid) {
                                 fn_obj.insert(
                                     "arguments".to_string(),
@@ -842,7 +871,9 @@ impl MaskCore {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
-                if let Some(stub) = st.resp_stubs.get(&tid) {
+                if !tid.is_empty()
+                    && let Some(stub) = st.resp_stubs.get(&tid)
+                {
                     obj.insert("content".to_string(), Value::String(stub.clone()));
                     changed = true;
                 }
@@ -868,7 +899,8 @@ impl MaskCore {
             };
         }
 
-        let est_active = tools_tok + messages.iter().map(est_tokens).sum::<usize>();
+        let msg_toks: Vec<usize> = messages.iter().map(est_tokens).collect();
+        let est_active = tools_tok + msg_toks.iter().sum::<usize>();
         let active_tok = est_active.max(st.last_prompt_tok);
         if !cache_is_cold && (active_tok < self.cfg.cliff_tokens || self.in_cooldown(st)) {
             st.gate_skips += 1;
@@ -944,8 +976,7 @@ impl MaskCore {
                         && !targs.is_empty()
                     {
                         let stub = stub_edit_args(canon_tool(tname), &targs);
-                        let saved =
-                            est_tokens(&Value::Object(targs)).saturating_sub(est_tokens(&stub));
+                        let saved = est_obj_tokens(&targs).saturating_sub(est_tokens(&stub));
                         if saved >= self.cfg.min_edit_arg_tokens {
                             cand_args.push((mi, tid.to_string(), stub, saved));
                         }
@@ -958,10 +989,6 @@ impl MaskCore {
                     .unwrap_or("");
                 if !tid.is_empty() && !st.resp_stubs.contains_key(tid) {
                     let raw_c = msg.get("content").unwrap_or(&Value::Null);
-                    let (tname, targs) = tool_meta
-                        .get(tid)
-                        .map(|(n, a)| (n.as_str(), canon_args(a)))
-                        .unwrap_or(("tool", Map::new()));
                     let raw_str = raw_c.as_str().map(str::to_string).unwrap_or_else(|| {
                         if raw_c.is_null() {
                             String::new()
@@ -969,7 +996,13 @@ impl MaskCore {
                             serde_json::to_string(raw_c).unwrap_or_default()
                         }
                     });
-                    let stub_str = stub_tool_response(canon_tool(tname), &targs, &raw_str);
+                    let stub_str = match tool_meta.get(tid) {
+                        Some(m) => m.stub_response(&raw_str),
+                        None => format!(
+                            "[masked tool result ({}B)]",
+                            raw_str.len().saturating_add(13)
+                        ),
+                    };
                     let saved = est_tokens(raw_c).saturating_sub(est_str_tokens(&stub_str));
                     if saved >= self.cfg.min_item_tokens {
                         cand_resps.push((mi, tid.to_string(), stub_str, saved));
@@ -979,7 +1012,7 @@ impl MaskCore {
         }
 
         let Some((sel_resps, sel_args, total_evict, surv_suffix)) = self.select_optimal_cut(
-            messages,
+            &msg_toks,
             &cand_resps,
             &cand_args,
             ProviderKind::OpenAi,
@@ -1079,14 +1112,58 @@ impl MaskCore {
     }
 }
 
+/// Zero-allocation byte-length estimator for JSON values.
+pub fn est_json_bytes(val: &Value) -> usize {
+    match val {
+        Value::Null => 4,
+        Value::Bool(b) => {
+            if *b {
+                4
+            } else {
+                5
+            }
+        }
+        Value::Number(_) => 8,
+        Value::String(s) => s.len() + 2,
+        Value::Array(arr) => {
+            let mut n = 2usize;
+            for (i, item) in arr.iter().enumerate() {
+                if i > 0 {
+                    n += 1;
+                }
+                n += est_json_bytes(item);
+            }
+            n
+        }
+        Value::Object(map) => {
+            let mut n = 2usize;
+            for (i, (k, v)) in map.iter().enumerate() {
+                if i > 0 {
+                    n += 1;
+                }
+                n += k.len() + 3 + est_json_bytes(v);
+            }
+            n
+        }
+    }
+}
+
+pub fn est_obj_tokens(map: &Map<String, Value>) -> usize {
+    let mut n = 2usize;
+    for (i, (k, v)) in map.iter().enumerate() {
+        if i > 0 {
+            n += 1;
+        }
+        n += k.len() + 3 + est_json_bytes(v);
+    }
+    (n / 4).max(1)
+}
+
 pub fn est_tokens(val: &Value) -> usize {
     match val {
         Value::Null => 0,
         Value::String(s) => est_str_tokens(s),
-        other => {
-            let bytes = serde_json::to_vec(other).map(|b| b.len()).unwrap_or(0);
-            (bytes / 4).max(1)
-        }
+        other => (est_json_bytes(other) / 4).max(1),
     }
 }
 
@@ -1094,17 +1171,91 @@ pub fn est_str_tokens(s: &str) -> usize {
     (s.len() / 4).max(1)
 }
 
+fn contains_ascii_ci(haystack: &str, needle_lower: &[u8]) -> bool {
+    let h = haystack.as_bytes();
+    if needle_lower.is_empty() || h.len() < needle_lower.len() {
+        return false;
+    }
+    let first = needle_lower[0];
+    let limit = h.len() - needle_lower.len();
+    for i in 0..=limit {
+        if h[i].to_ascii_lowercase() == first
+            && h[i..i + needle_lower.len()]
+                .iter()
+                .zip(needle_lower.iter())
+                .all(|(a, b)| a.to_ascii_lowercase() == *b)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn is_edit_failure(resp: &Value) -> bool {
-    let text = serde_json::to_string(resp)
-        .unwrap_or_default()
-        .to_lowercase();
-    text.contains("not found")
-        || text.contains("error:")
-        || text.contains("\"error")
-        || text.contains("failed")
-        || text.contains("could not apply")
-        || text.contains("exit=1")
-        || text.contains("exit=101")
+    const NEEDLES: &[&[u8]] = &[
+        b"not found",
+        b"error:",
+        b"failed",
+        b"could not apply",
+        b"exit=1",
+        b"exit=101",
+    ];
+    match resp {
+        Value::String(s) => {
+            NEEDLES.iter().any(|n| contains_ascii_ci(s, n)) || contains_ascii_ci(s, b"\"error")
+        }
+        Value::Array(arr) => arr.iter().any(is_edit_failure),
+        Value::Object(map) => map.iter().any(|(k, v)| {
+            contains_ascii_ci(k, b"error")
+                || NEEDLES.iter().any(|n| contains_ascii_ci(k, n))
+                || is_edit_failure(v)
+        }),
+        _ => false,
+    }
+}
+
+struct ToolMeta {
+    canon_name: String,
+    path: Option<String>,
+    start_line: Option<u64>,
+    end_line: Option<u64>,
+    cmd: Option<String>,
+}
+
+impl ToolMeta {
+    fn from_args(tname: &str, args: &Map<String, Value>) -> Self {
+        let path = first_str(args, &["Path", "file_path", "path"]).map(str::to_string);
+        let start_line = args
+            .get("StartLine")
+            .or_else(|| args.get("offset"))
+            .and_then(Value::as_u64);
+        let end_line = args.get("EndLine").and_then(Value::as_u64);
+        let cmd = first_str(args, &["CommandLine", "command"]).map(str::to_string);
+        Self {
+            canon_name: canon_tool(tname).to_string(),
+            path,
+            start_line,
+            end_line,
+            cmd,
+        }
+    }
+
+    fn stub_response(&self, raw_text: &str) -> String {
+        let mut args = Map::new();
+        if let Some(ref p) = self.path {
+            args.insert("Path".to_string(), Value::String(p.clone()));
+        }
+        if let Some(sl) = self.start_line {
+            args.insert("StartLine".to_string(), Value::from(sl));
+        }
+        if let Some(el) = self.end_line {
+            args.insert("EndLine".to_string(), Value::from(el));
+        }
+        if let Some(ref c) = self.cmd {
+            args.insert("CommandLine".to_string(), Value::String(c.clone()));
+        }
+        stub_tool_response(&self.canon_name, &args, raw_text)
+    }
 }
 
 fn is_edit_name(name: &str) -> bool {
@@ -1122,31 +1273,6 @@ fn canon_tool(name: &str) -> &str {
         "write" | "write_file" => "write_file",
         _ => name,
     }
-}
-
-fn canon_args(args: &Map<String, Value>) -> Map<String, Value> {
-    let mut out = args.clone();
-    if let Some(v) = out.get("file_path").cloned()
-        && !out.contains_key("Path")
-    {
-        out.insert("Path".to_string(), v);
-    }
-    if let Some(v) = out.get("path").cloned()
-        && !out.contains_key("Path")
-    {
-        out.insert("Path".to_string(), v);
-    }
-    if let Some(v) = out.get("offset").cloned()
-        && !out.contains_key("StartLine")
-    {
-        out.insert("StartLine".to_string(), v);
-    }
-    if let Some(v) = out.get("command").cloned()
-        && !out.contains_key("CommandLine")
-    {
-        out.insert("CommandLine".to_string(), v);
-    }
-    out
 }
 
 fn anthropic_is_task_boundary(msg: &Value) -> bool {
@@ -1435,7 +1561,7 @@ pub fn extract_usage(provider: ProviderKind, body_bytes: &[u8]) -> (usize, usize
         }
     } else {
         for ln in text.lines() {
-            if let Some(payload) = ln.strip_prefix("data: ") {
+            if let Some(payload) = ln.strip_prefix("data:") {
                 let p = payload.trim();
                 if p.starts_with('{')
                     && p.contains("usage")

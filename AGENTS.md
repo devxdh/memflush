@@ -14,7 +14,7 @@ src/
   mask.rs                     # Deterministic masking engine, sticky stub map, cooldown gate, ROI math
   proxy.rs                    # Stdlib TcpListener HTTP/1.1 server + ureq/rustls forwarding + SSE streaming
   config.rs                   # Harness detection, .bak backups, rollback manifest, JSON/TOML/YAML patchers
-  setup.rs                    # `memflush setup`, `memflush service`, `memflush doctor`, `memflush uninstall`
+  setup.rs                    # `mfl setup`, `mfl service`, `mfl doctor`, `mfl uninstall`
 tests/
   config_patchers.rs          # Unit tests for all 6 harness patchers, unpatchers, and safety guards
   proxy_contracts.rs          # Loopback contract tests for all 3 wire paths, SSE, Groq rules, cooldown, 404/405/413
@@ -34,7 +34,7 @@ install.sh / install.ps1      # SHA-256 verified installers for Linux/macOS and 
    - Never write or log raw API keys anywhere. Config patchers must always write environment variable references (`$VAR`, `${VAR}`, `env_key`, `key_env`, `env: ["VAR"]`).
 
 2. **Loopback-Only by Default (`src/main.rs`, `src/proxy.rs`)**
-   - `memflush serve` binds to `127.0.0.1:8787` and refuses non-loopback hosts unless `--allow-remote` is explicitly passed.
+   - `mfl serve` binds to `127.0.0.1:8787` and refuses non-loopback hosts unless `--allow-remote` is explicitly passed.
 
 3. **Wire-Format Contracts (`src/proxy.rs`)**
    - `POST /v1/messages` (Anthropic): masking + SSE streaming; preserve `X-Api-Key`, `Authorization: Bearer`, `anthropic-version`, `anthropic-beta`, and `cache_control` markers verbatim.

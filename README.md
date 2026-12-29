@@ -1,4 +1,4 @@
-<h1 align="center">memflush</h1>
+<h1 align="center">memflush (<code>mfl</code>)</h1>
 
 <p align="center">
   <strong>Cap coding-agent context growth without breaking your prompt cache.</strong>
@@ -72,7 +72,7 @@ irm https://raw.githubusercontent.com/devxdh/memflush/main/install.ps1 | iex
 git clone https://github.com/devxdh/memflush.git
 cd memflush
 cargo build --release --locked
-cp target/release/memflush ~/.local/bin/memflush
+cp target/release/mfl ~/.local/bin/mfl
 ```
 
 </details>
@@ -82,19 +82,19 @@ cp target/release/memflush ~/.local/bin/memflush
 Start the background user service and configure detected API-key agents in one command:
 
 ```bash
-memflush setup --start
+mfl setup --start
 ```
 
 Or target one agent and upstream directly:
 
 ```bash
-memflush setup claude --upstream anthropic --start
-memflush setup codex --upstream openai --env-key OPENAI_API_KEY
-memflush setup opencode --upstream groq --env-key GROQ_API_KEY --model openai/gpt-oss-20b
-memflush setup pi --upstream openrouter --env-key OPENROUTER_API_KEY
+mfl setup claude --upstream anthropic --start
+mfl setup codex --upstream openai --env-key OPENAI_API_KEY
+mfl setup opencode --upstream groq --env-key GROQ_API_KEY --model openai/gpt-oss-20b
+mfl setup pi --upstream openrouter --env-key OPENROUTER_API_KEY
 ```
 
-You can also opt into auto-setup during install with `MEMFLUSH_SETUP=1`. Restart your agent afterward. Every modified config gets a timestamped `.bak.<UTC>` backup before editing, and `memflush uninstall` reverts cleanly.
+You can also opt into auto-setup during install with `MEMFLUSH_SETUP=1`. Restart your agent afterward. Every modified config gets a timestamped `.bak.<UTC>` backup before editing, and `mfl uninstall` reverts cleanly.
 
 ---
 
@@ -104,17 +104,17 @@ Verify your local proxy and real upstream TLS + SSE connections in one command:
 
 ```bash
 # Local proxy contract self-check ($0, no API keys needed)
-memflush smoke --offline
+mfl smoke --offline
 
 # Local proxy + live TLS/SSE probes for every exported API key
-memflush smoke
+mfl smoke
 
 # Or target one provider (or read keys from a local .env file without exporting)
-memflush smoke groq --env-file .env
-memflush smoke anthropic
+mfl smoke groq --env-file .env
+mfl smoke anthropic
 ```
 
-If `memflush` is already running on `127.0.0.1:8787`, `memflush smoke` tests your live daemon directly. Otherwise it spins up an ephemeral loopback proxy so you can verify everything before touching agent configs.
+If `memflush` is already running on `127.0.0.1:8787`, `mfl smoke` tests your live daemon directly. Otherwise it spins up an ephemeral loopback proxy so you can verify everything before touching agent configs.
 
 <details>
 <summary>Manual one-line curl smoke tests</summary>
@@ -139,12 +139,12 @@ curl -sS -N http://127.0.0.1:8787/p/groq/openai/v1/responses -H 'content-type: a
 Every proxied request appends one numeric counter row (`0600` permissions, zero prompt text, zero keys) to `$XDG_STATE_HOME/memflush/stats.tsv`. View your local summary anytime:
 
 ```bash
-memflush stats                          # terminal summary + per-provider table + live daemon check
-memflush stats --since 7d --rate sonnet # filter by time window and pricing card
-memflush stats --share                  # copy-paste Markdown summary
-memflush stats --card --rate sonnet     # export a shareable PNG card (falls back to SVG)
-memflush stats --svg --out stats.svg    # export SVG directly
-memflush stats --json                   # machine-readable JSON
+mfl stats                          # terminal summary + per-provider table + live daemon check
+mfl stats --since 7d --rate sonnet # filter by time window and pricing card
+mfl stats --share                  # copy-paste Markdown summary
+mfl stats --card --rate sonnet     # export a shareable PNG card (falls back to SVG)
+mfl stats --svg --out stats.svg    # export SVG directly
+mfl stats --json                   # machine-readable JSON
 ```
 
 Live daemon counters are also exposed at `GET http://127.0.0.1:8787/__memflush/stats` and health at `GET http://127.0.0.1:8787/__memflush/health`.
@@ -180,7 +180,7 @@ When forwarding to `https://api.groq.com/openai/v1`, `memflush` never injects `l
 
 ## Supported agents
 
-| Agent | Config file | What `memflush setup` writes |
+| Agent | Config file | What `mfl setup` writes |
 | :--- | :--- | :--- |
 | **Claude Code** | `~/.claude/settings.json` | Sets `env.ANTHROPIC_BASE_URL` to `http://127.0.0.1:8787` (no `/v1`; Claude Code appends `/v1/messages`). Preserves existing `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY`, never sets both, and keeps existing `hooks`. |
 | **OpenAI Codex CLI** (`v0.95.0+`) | `~/.codex/config.toml` | Sets `model_provider = "memflush"` and `[model_providers.memflush]` with `wire_api = "responses"` (`"chat"` was removed in Codex 0.95.0) and `env_key`. Refuses reserved ids (`openai`, `ollama`, `lmstudio`), keeps `model_context_window` and `model_auto_compact_token_limit`, and never touches `~/.codex/auth.json`. |
@@ -199,15 +199,15 @@ Most users only need three commands: `setup`, `smoke`, and `stats`.
 
 | Command | What it does | Handy flags |
 | :--- | :--- | :--- |
-| `memflush setup` | Starts the local proxy and connects your detected API-key agents (creates backups first) | `--start`, `--dry-run`, `--yes`, `--upstream`, `--env-key`, `--model` |
-| `memflush smoke` | Checks that the proxy and your real API keys work end to end | `--offline`, `--env-file .env`, `anthropic` / `groq` / `openai` |
-| `memflush stats` | Shows how much context you saved, cache hit rate, and estimated cost | `--since 7d`, `--rate sonnet`, `--share`, `--card`, `--svg`, `--json` |
-| `memflush doctor` | Diagnoses port conflicts, missing API key env vars, and agent setup | `--port 8787` |
-| `memflush serve` | Runs the proxy in the foreground (useful for debugging) | `--port 8787`, `--bypass`, `--cliff-tokens 55000` |
-| `memflush service` | Manages the background service (`install`, `start`, `stop`, `status`, `uninstall`) | `--port 8787` |
-| `memflush uninstall` | Cleanly removes `memflush` from your agent configs | `--all`, `--restore-backup` |
+| `mfl setup` | Starts the local proxy and connects your detected API-key agents (creates backups first) | `--start`, `--dry-run`, `--yes`, `--upstream`, `--env-key`, `--model` |
+| `mfl smoke` | Checks that the proxy and your real API keys work end to end | `--offline`, `--env-file .env`, `anthropic` / `groq` / `openai` |
+| `mfl stats` | Shows how much context you saved, cache hit rate, and estimated cost | `--since 7d`, `--rate sonnet`, `--share`, `--card`, `--svg`, `--json` |
+| `mfl doctor` | Diagnoses port conflicts, missing API key env vars, and agent setup | `--port 8787` |
+| `mfl serve` | Runs the proxy in the foreground (useful for debugging) | `--port 8787`, `--bypass`, `--cliff-tokens 55000` |
+| `mfl service` | Manages the background service (`install`, `start`, `stop`, `status`, `uninstall`) | `--port 8787` |
+| `mfl uninstall` | Cleanly removes `memflush` from your agent configs | `--all`, `--restore-backup` |
 
-Run `memflush <command> --help` anytime to see every option for a single command.
+Run `mfl <command> --help` anytime to see every option for a single command.
 
 <details>
 <summary>Default tuning flags (advanced)</summary>
@@ -240,7 +240,7 @@ OpenAI Responses API uses a different item/state model (`input` items and `previ
 They are separate tools solving different layers. [`tokrim`](https://github.com/devxdh/tokrim) compacts noisy shell command outputs (`gh`, `git`, `cargo`, `pytest`, `curl`) before they ever enter the transcript. `memflush` is an HTTP proxy for API-key coding agents that caps long-session history growth across turns.
 
 **How do I bypass or uninstall cleanly?**
-Pass `--bypass` (or set `MEMFLUSH_BYPASS=1`) to turn off masking immediately without changing agent configs. Run `memflush uninstall --all --restore-backup` to restore every `.bak.<UTC>` backup and remove `memflush` entries.
+Pass `--bypass` (or set `MEMFLUSH_BYPASS=1`) to turn off masking immediately without changing agent configs. Run `mfl uninstall --all --restore-backup` to restore every `.bak.<UTC>` backup and remove `memflush` entries.
 
 ---
 

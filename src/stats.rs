@@ -11,7 +11,10 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static CARD_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Pricing card for local cache-aware savings estimates ($ per 1M tokens).
 #[derive(Debug, Clone, PartialEq)]
@@ -528,7 +531,7 @@ pub fn render_stats_card(
         }
     } else if stats.requests == 0 {
         out.push_str(&format!(
-            "\n  {}No requests recorded yet. Start `memflush serve` (or `memflush setup --start`)\n  and run `memflush smoke` to test your upstream.{}\n",
+            "\n  {}No requests recorded yet. Start `mfl serve` (or `mfl setup --start`)\n  and run `mfl smoke` to test your upstream.{}\n",
             p.dim, p.reset
         ));
     }
@@ -887,7 +890,8 @@ pub fn write_card_file(
         fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
     }
 
-    let tmp_svg = std::env::temp_dir().join(format!("memflush-card-{}.svg", std::process::id()));
+    let seq = CARD_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_svg = std::env::temp_dir().join(format!("mfl-card-{}-{seq}.svg", std::process::id()));
     fs::write(&tmp_svg, svg.as_bytes()).map_err(|e| format!("write temp svg: {e}"))?;
 
     let rasterized = try_rasterize_svg(&tmp_svg, &png_target);

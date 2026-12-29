@@ -1,4 +1,4 @@
-//! Interactive/scriptable `memflush setup`, `memflush doctor`, and `memflush uninstall`.
+//! Interactive/scriptable `mfl setup`, `mfl doctor`, and `mfl uninstall`.
 //!
 //! Strictly API-key / BYOK only: never reads, logs, or overwrites consumer OAuth tokens
 //! (`~/.claude/.credentials.json`, `~/.codex/auth.json`, Keychain, etc.).
@@ -36,6 +36,7 @@ pub struct SetupArgs {
     pub yes: bool,
     pub skip_smoke: bool,
     pub start_service: bool,
+    pub verbose: bool,
     pub context_window: u64,
     pub max_tokens: u64,
 }
@@ -53,6 +54,7 @@ impl Default for SetupArgs {
             yes: false,
             skip_smoke: false,
             start_service: false,
+            verbose: false,
             context_window: 128_000,
             max_tokens: 8_192,
         }
@@ -150,47 +152,118 @@ fn prompt_yes_no(question: &str) -> bool {
     matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
+fn env_is_set(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|v| !v.trim().is_empty())
+}
+
+fn key_status_for(upstream: Upstream, env_key_override: Option<&str>) -> (&'static str, bool) {
+    if let Some(ov) = env_key_override {
+        let ok = env_is_set(ov);
+        // Return static label when it matches a known variable name, else display separately.
+        let known = match ov {
+            "ANTHROPIC_API_KEY" => "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN" => "ANTHROPIC_AUTH_TOKEN",
+            "OPENAI_API_KEY" => "OPENAI_API_KEY",
+            "GROQ_API_KEY" => "GROQ_API_KEY",
+            "OPENROUTER_API_KEY" => "OPENROUTER_API_KEY",
+            _ => "API_KEY",
+        };
+        return (known, ok);
+    }
+    match upstream {
+        Upstream::Anthropic => {
+            if env_is_set("ANTHROPIC_AUTH_TOKEN") {
+                ("ANTHROPIC_AUTH_TOKEN", true)
+            } else {
+                ("ANTHROPIC_API_KEY", env_is_set("ANTHROPIC_API_KEY"))
+            }
+        }
+        Upstream::OpenAi => ("OPENAI_API_KEY", env_is_set("OPENAI_API_KEY")),
+        Upstream::Groq => ("GROQ_API_KEY", env_is_set("GROQ_API_KEY")),
+        Upstream::OpenRouter => ("OPENROUTER_API_KEY", env_is_set("OPENROUTER_API_KEY")),
+    }
+}
+
+fn harness_config_status(home: &Path, h: Harness, exists: bool) -> &'static str {
+    if !exists {
+        return "new";
+    }
+    let path = h.config_path(home);
+    let wired = std::fs::read_to_string(&path)
+        .map(|s| s.contains("127.0.0.1:") || s.contains("memflush"))
+        .unwrap_or(false);
+    if wired { "configured" } else { "existing" }
+}
+
 pub fn run_setup(args: SetupArgs) -> Result<(), String> {
     let home = home_dir()?;
     let detected = detect_installed_harnesses(&home);
 
+    let known_vars = [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "OPENAI_API_KEY",
+        "GROQ_API_KEY",
+        "OPENROUTER_API_KEY",
+    ];
+    let present_keys: Vec<&str> = known_vars.into_iter().filter(|v| env_is_set(v)).collect();
+
+    let found: Vec<(Harness, bool)> = detected
+        .iter()
+        .filter(|(_, bin, cfg)| bin.is_some() || *cfg)
+        .map(|(h, _, cfg)| (*h, *cfg))
+        .collect();
+
     let targets: Vec<Harness> = match args.harness {
-        Some(h) => vec![h],
+        Some(h) => {
+            let cfg_exists = h.config_path(&home).is_file();
+            let upstream = args.upstream.unwrap_or_else(|| default_upstream_for(h));
+            let (k_label, k_ok) = key_status_for(upstream, args.env_key.as_deref());
+            let k_name = args.env_key.as_deref().unwrap_or(k_label);
+            let cfg_state = harness_config_status(&home, h, cfg_exists);
+            println!(
+                "  {:<8} {:<11} {k_name}: {}",
+                h.as_str(),
+                cfg_state,
+                if k_ok { "set" } else { "missing" }
+            );
+            vec![h]
+        }
         None => {
-            let found: Vec<Harness> = detected
-                .iter()
-                .filter(|(_, bin, cfg)| bin.is_some() || *cfg)
-                .map(|(h, _, _)| *h)
-                .collect();
             if found.is_empty() {
-                println!(
-                    "No supported coding agents detected on PATH or in standard config paths."
-                );
-                println!(
-                    "Specify one explicitly: memflush setup <claude|codex|pi|opencode|hermes|openclaw>"
-                );
+                println!("No supported coding agents detected.");
+                println!("Specify one: mfl setup <claude|codex|pi|opencode|hermes|openclaw>");
                 return Ok(());
             }
-            println!("Detected coding agents:");
-            for (h, bin, cfg) in &detected {
-                if bin.is_some() || *cfg {
-                    println!(
-                        "  - {:8} bin={} config={}",
-                        h.as_str(),
-                        bin.as_ref()
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_else(|| "missing".to_string()),
-                        if *cfg { "exists" } else { "new" }
-                    );
-                }
+            println!("Detected agents:");
+            for (h, cfg_exists) in &found {
+                let upstream = args.upstream.unwrap_or_else(|| default_upstream_for(*h));
+                let (k_label, k_ok) = key_status_for(upstream, args.env_key.as_deref());
+                let k_name = args.env_key.as_deref().unwrap_or(k_label);
+                let cfg_state = harness_config_status(&home, *h, *cfg_exists);
+                println!(
+                    "  {:<8} {:<11} {k_name}: {}",
+                    h.as_str(),
+                    cfg_state,
+                    if k_ok { "set" } else { "missing" }
+                );
             }
             if args.yes || args.dry_run {
-                found
+                found.iter().map(|(h, _)| *h).collect()
             } else {
+                println!();
                 let mut picked = Vec::new();
-                for h in found {
-                    if prompt_yes_no(&format!("Configure {}?", h.as_str())) {
-                        picked.push(h);
+                for (h, _) in &found {
+                    let upstream = args.upstream.unwrap_or_else(|| default_upstream_for(*h));
+                    let (k_label, k_ok) = key_status_for(upstream, args.env_key.as_deref());
+                    let k_name = args.env_key.as_deref().unwrap_or(k_label);
+                    let prompt = if !k_ok {
+                        format!("Configure {} ({k_name} is missing)?", h.as_str())
+                    } else {
+                        format!("Configure {}?", h.as_str())
+                    };
+                    if prompt_yes_no(&prompt) {
+                        picked.push(*h);
                     }
                 }
                 picked
@@ -199,41 +272,32 @@ pub fn run_setup(args: SetupArgs) -> Result<(), String> {
     };
 
     if targets.is_empty() {
-        println!("Nothing selected. Exiting without changes.");
+        println!("Nothing selected. No changes made.");
         return Ok(());
     }
 
-    // Check proxy status; optionally install & start user service with --start.
+    // Check proxy status; optionally install & start user service quietly with --start.
+    let mut proxy_line = None;
     match check_proxy_health(&args.host_url) {
-        Ok(stats) => {
-            println!(
-                "Proxy OK at {} (cliff_tokens={}, flush_cooldown_turns={})",
-                args.host_url,
-                stats
-                    .get("cliff_tokens")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0),
-                stats
-                    .get("flush_cooldown_turns")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0)
-            );
+        Ok(_) => {
+            proxy_line = Some(format!("running on {}", args.host_url));
+            println!("  {:<8} running on {}", "proxy", args.host_url);
         }
         Err(_) if args.start_service && !args.dry_run => {
             let port = parse_port_from_url(&args.host_url).unwrap_or(8787);
             run_service("install", port, 55_000, 30)?;
+            proxy_line = Some(format!("http://127.0.0.1:{port}"));
         }
         Err(err) => {
             if err.contains("HTTP 404") {
                 println!(
-                    "Note: another service is listening at {} (expected memflush /__memflush/stats).",
-                    args.host_url
+                    "  {:<8} port conflict at {} (try --host-url http://127.0.0.1:8788)",
+                    "proxy", args.host_url
                 );
-                println!("  Stop the other proxy or run: memflush serve --port 8788");
-            } else {
+            } else if !args.dry_run {
                 println!(
-                    "Note: memflush proxy is not currently running at {}. Start it with:\n  memflush service install   # background user service\n  memflush serve             # or foreground",
-                    args.host_url
+                    "  {:<8} not running (start with: mfl setup --start)",
+                    "proxy"
                 );
             }
         }
@@ -241,20 +305,20 @@ pub fn run_setup(args: SetupArgs) -> Result<(), String> {
 
     let mut manifest = load_manifest(&home);
     let mut configured = Vec::new();
+    let mut missing_keys: Vec<String> = Vec::new();
 
     for h in targets {
         if let Some(jsonc) = check_opencode_jsonc_guard(&home, h) {
             println!(
-                "SKIP opencode: found {} (JSONC comments). Edit manually or migrate to opencode.json to avoid losing comments.",
+                "  {:<8} skipped (JSONC comments in {})",
+                h.as_str(),
                 jsonc.display()
             );
             continue;
         }
         let upstream = args.upstream.unwrap_or_else(|| default_upstream_for(h));
-        let env_key = args
-            .env_key
-            .clone()
-            .unwrap_or_else(|| upstream.default_env_key().to_string());
+        let (k_label, k_ok) = key_status_for(upstream, args.env_key.as_deref());
+        let env_key = args.env_key.clone().unwrap_or_else(|| k_label.to_string());
         let model = args
             .model
             .clone()
@@ -284,17 +348,32 @@ pub fn run_setup(args: SetupArgs) -> Result<(), String> {
         let (new_content, notes) = patch_harness(h, existing.as_deref(), &opts)?;
 
         if args.dry_run {
-            println!(
-                "\n[dry-run] {} -> {} (upstream={})",
-                h.as_str(),
-                cfg_path.display(),
-                upstream.as_str()
-            );
-            for n in &notes {
-                println!("  {n}");
+            let warn = if !k_ok {
+                format!(" (warn: {env_key} missing)")
+            } else {
+                String::new()
+            };
+            println!("\n[dry-run] {} -> {}{warn}", h.as_str(), cfg_path.display());
+            if args.verbose {
+                for n in &notes {
+                    println!("  {n}");
+                }
             }
-            println!("{new_content}");
+            print!("{new_content}");
+            if !k_ok && !missing_keys.contains(&env_key) {
+                missing_keys.push(env_key);
+            }
             continue;
+        }
+
+        if !k_ok {
+            println!(
+                "  {:<8} warning: {env_key} is unset (agent will need it exported)",
+                h.as_str()
+            );
+            if !missing_keys.contains(&env_key) {
+                missing_keys.push(env_key.clone());
+            }
         }
 
         let bak_path = backup_file(&cfg_path)?;
@@ -309,45 +388,67 @@ pub fn run_setup(args: SetupArgs) -> Result<(), String> {
                 provider_id: args.provider_id.clone(),
             },
         );
+        let bak_note = match (&bak_path, args.verbose) {
+            (Some(bak), true) => format!(" (backup: {})", bak.display()),
+            (Some(_), false) => " (backup saved)".to_string(),
+            (None, _) => String::new(),
+        };
         println!(
-            "Configured {} -> {} (upstream={}, key_env={})",
+            "  {:<8} configured -> {}{bak_note}",
             h.as_str(),
-            cfg_path.display(),
-            upstream.as_str(),
-            env_key
+            cfg_path.display()
         );
-        if let Some(bak) = bak_path {
-            println!("  backup: {}", bak.display());
-        }
-        for n in &notes {
-            println!("  {n}");
+        if args.verbose {
+            for n in &notes {
+                println!("    {n}");
+            }
         }
         configured.push((h, upstream, env_key, model));
     }
 
-    if !args.dry_run && !configured.is_empty() {
+    if args.dry_run {
+        if !missing_keys.is_empty() {
+            println!("\nNext: export {}=... && mfl smoke", missing_keys[0]);
+        } else if !present_keys.is_empty() {
+            println!("\nNext: mfl setup --start && mfl smoke");
+        } else {
+            println!("\nNext: mfl setup --start");
+        }
+        return Ok(());
+    }
+
+    if !configured.is_empty() {
         save_manifest(&home, &manifest)?;
     }
 
-    if !args.dry_run && !args.skip_smoke && !configured.is_empty() {
-        println!("\nSmoke test check:");
+    let mut smoke_skipped = false;
+    if !args.skip_smoke && !configured.is_empty() {
         for (h, upstream, env_key, model) in &configured {
-            let key_present = std::env::var(env_key).is_ok_and(|v| !v.trim().is_empty());
-            if !key_present {
-                println!(
-                    "  [SKIP] {} ({}): {} is not set in environment. Export it and run the smoke command below.",
-                    h.as_str(),
-                    upstream.as_str(),
-                    env_key
-                );
-                print_live_smoke_cmd(&args.host_url, *upstream, env_key, model);
+            if !env_is_set(env_key) {
+                smoke_skipped = true;
                 continue;
             }
             match run_live_smoke(&args.host_url, *upstream, env_key, model) {
-                Ok(msg) => println!("  [PASS] {} ({}): {msg}", h.as_str(), upstream.as_str()),
-                Err(err) => println!("  [FAIL] {} ({}): {err}", h.as_str(), upstream.as_str()),
+                Ok(msg) => println!("  {:<8} smoke pass ({msg})", h.as_str()),
+                Err(err) => println!("  {:<8} smoke fail ({err})", h.as_str()),
             }
         }
+    }
+
+    if !configured.is_empty() {
+        let names: Vec<&str> = configured.iter().map(|(h, _, _, _)| h.as_str()).collect();
+        let next_cmd = if smoke_skipped && !missing_keys.is_empty() {
+            format!("export {}=... && mfl smoke", missing_keys[0])
+        } else if smoke_skipped {
+            "mfl doctor".to_string()
+        } else {
+            "mfl stats".to_string()
+        };
+        let proxy_summary = proxy_line.unwrap_or_else(|| args.host_url.clone());
+        println!("\nDone:");
+        println!("  agents   {}", names.join(", "));
+        println!("  proxy    {proxy_summary}");
+        println!("  next     {next_cmd}");
     }
 
     Ok(())
@@ -368,7 +469,7 @@ pub fn run_service(
     flush_cooldown_turns: usize,
 ) -> Result<(), String> {
     let home = home_dir()?;
-    let bin = std::env::current_exe().map_err(|e| format!("locate memflush binary: {e}"))?;
+    let bin = std::env::current_exe().map_err(|e| format!("locate mfl binary: {e}"))?;
 
     #[cfg(target_os = "linux")]
     {
@@ -392,13 +493,15 @@ WantedBy=default.target\n",
                     bin = bin.display(),
                 );
                 atomic_write(&unit_path, unit.as_bytes())?;
-                println!("Wrote {}", unit_path.display());
                 run_checked("systemctl", &["--user", "daemon-reload"])?;
                 run_checked(
                     "systemctl",
                     &["--user", "enable", "--now", "memflush.service"],
                 )?;
-                println!("Started memflush.service on http://127.0.0.1:{port}");
+                println!(
+                    "  {:<8} started on http://127.0.0.1:{port} (systemd)",
+                    "proxy"
+                );
                 Ok(())
             }
             "start" => run_checked("systemctl", &["--user", "start", "memflush.service"]),
@@ -465,8 +568,8 @@ WantedBy=default.target\n",
                 atomic_write(&plist_path, plist.as_bytes())?;
                 let _ = run_checked("launchctl", &["load", "-w", &plist_path.to_string_lossy()]);
                 println!(
-                    "Installed and started launchd agent {}",
-                    plist_path.display()
+                    "  {:<8} started on http://127.0.0.1:{port} (launchd)",
+                    "proxy"
                 );
                 Ok(())
             }
@@ -501,37 +604,29 @@ WantedBy=default.target\n",
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = (home, bin, action, port, cliff_tokens, flush_cooldown_turns);
-        Err("`memflush service` is supported on Linux (systemd --user) and macOS (launchd). On Windows, run `memflush serve` directly.".to_string())
+        Err("`mfl service` is supported on Linux (systemd --user) and macOS (launchd). On Windows, run `mfl serve` directly.".to_string())
     }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn run_checked(cmd: &str, args: &[&str]) -> Result<(), String> {
-    let status = Command::new(cmd)
+    let out = Command::new(cmd)
         .args(args)
-        .status()
+        .output()
         .map_err(|e| format!("failed to run {cmd}: {e}"))?;
-    if !status.success() {
-        return Err(format!("{cmd} {} exited with {status}", args.join(" ")));
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let detail = stderr.trim();
+        if detail.is_empty() {
+            return Err(format!(
+                "{cmd} {} exited with {}",
+                args.join(" "),
+                out.status
+            ));
+        }
+        return Err(format!("{cmd} {} failed: {detail}", args.join(" ")));
     }
     Ok(())
-}
-
-fn print_live_smoke_cmd(host_url: &str, upstream: Upstream, env_key: &str, model: &str) {
-    let base = host_url.trim_end_matches('/');
-    match upstream {
-        Upstream::Anthropic => {
-            println!(
-                "    curl -sS -N {base}/v1/messages -H 'content-type: application/json' -H 'anthropic-version: 2023-06-01' -H \"x-api-key: ${env_key}\" -d '{{\"model\":\"{model}\",\"max_tokens\":16,\"stream\":true,\"messages\":[{{\"role\":\"user\",\"content\":\"Say OK\"}}]}}'"
-            );
-        }
-        Upstream::Groq | Upstream::OpenAi | Upstream::OpenRouter => {
-            let ep = upstream.local_openai_base_url(base);
-            println!(
-                "    curl -sS -N {ep}/chat/completions -H 'content-type: application/json' -H \"authorization: Bearer ${env_key}\" -d '{{\"model\":\"{model}\",\"max_tokens\":16,\"stream\":true,\"messages\":[{{\"role\":\"user\",\"content\":\"Say OK\"}}]}}'"
-            );
-        }
-    }
 }
 
 fn run_live_smoke(
@@ -577,9 +672,12 @@ fn run_live_smoke(
     let payload = serde_json::to_vec(&body).map_err(|e| e.to_string())?;
     let mut rb = agent.post(&url).header("content-type", "application/json");
     if is_anthropic {
-        rb = rb
-            .header("anthropic-version", "2023-06-01")
-            .header("x-api-key", &secret);
+        rb = rb.header("anthropic-version", "2023-06-01");
+        if env_key == "ANTHROPIC_AUTH_TOKEN" {
+            rb = rb.header("authorization", &format!("Bearer {secret}"));
+        } else {
+            rb = rb.header("x-api-key", &secret);
+        }
     } else {
         rb = rb.header("authorization", &format!("Bearer {secret}"));
     }
@@ -597,13 +695,13 @@ pub fn run_doctor(host_url: &str, no_color: bool) -> Result<(), String> {
     let home = home_dir()?;
     let p = Palette::for_stdout(no_color);
     println!(
-        "{}{}memflush doctor{} (v{})",
+        "{}{}mfl doctor{} (v{})",
         p.bold,
         p.cyan,
         p.reset,
         env!("CARGO_PKG_VERSION")
     );
-    let on_path = find_binary_in_path("memflush").is_some();
+    let on_path = find_binary_in_path("mfl").is_some();
     println!(
         "  {} binary: {} (on PATH: {})",
         if on_path { p.ok() } else { p.warn() },
@@ -654,7 +752,7 @@ pub fn run_doctor(host_url: &str, no_color: bool) -> Result<(), String> {
         }
         Err(_) => {
             println!(
-                "  {} proxy: NOT RUNNING at {host_url} (run `memflush service install` or `memflush serve`)",
+                "  {} proxy: NOT RUNNING at {host_url} (run `mfl service install` or `mfl serve`)",
                 p.warn()
             );
             false
@@ -665,7 +763,7 @@ pub fn run_doctor(host_url: &str, no_color: bool) -> Result<(), String> {
     let lifetime = load_stats_from_path(&stats_path, None, None);
     if lifetime.requests > 0 {
         println!(
-            "  {} stats: {} reqs recorded, {} flushes ({} free), {:.1}% payload cut (`memflush stats`)",
+            "  {} stats: {} reqs recorded, {} flushes ({} free), {:.1}% payload cut (`mfl stats`)",
             p.ok(),
             lifetime.requests,
             lifetime.flushes + lifetime.free_flushes,
@@ -765,16 +863,16 @@ pub fn run_doctor(host_url: &str, no_color: bool) -> Result<(), String> {
 
     println!("\n{}Next steps:{}", p.bold, p.reset);
     if !proxy_up {
-        println!("  memflush setup --start   # start background service and wire detected agents");
+        println!("  mfl setup --start        # start background service and wire detected agents");
     }
     if any_key {
-        println!("  memflush smoke           # verify local proxy + live TLS/SSE upstream");
+        println!("  mfl smoke                # verify local proxy + live TLS/SSE upstream");
     } else {
         println!(
-            "  memflush smoke --offline # verify local proxy routes without API keys (or pass --env-file .env)"
+            "  mfl smoke --offline      # verify local proxy routes without API keys (or pass --env-file .env)"
         );
     }
-    println!("  memflush stats           # view local savings summary and cache hit rate");
+    println!("  mfl stats                # view local savings summary and cache hit rate");
 
     Ok(())
 }
@@ -981,7 +1079,7 @@ pub fn run_smoke(args: SmokeArgs) -> Result<(), String> {
     };
 
     println!(
-        "{}{}memflush smoke{} (v{})",
+        "{}{}mfl smoke{} (v{})",
         p.bold,
         p.cyan,
         p.reset,

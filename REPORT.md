@@ -110,7 +110,7 @@ On `rtk_chain_A_3bugs`, the flush at request 51 evicted `23,868` tokens (`78,943
 
 ```bash
 cargo test --locked               # offline unit, patcher, and loopback contract tests
-memflush smoke --offline          # local proxy contract self-check ($0, no API keys)
-memflush smoke --env-file .env    # live TLS + SSE checks for keys in .env
-memflush stats --since 7d         # local payload reduction, flushes, and cache hit rate
+mfl smoke --offline          # local proxy contract self-check ($0, no API keys)
+mfl smoke --env-file .env    # live TLS + SSE checks for keys in .env
+mfl stats --since 7d         # local payload reduction, flushes, and cache hit rate
 ```

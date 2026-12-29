@@ -62,7 +62,7 @@ jobs:
         if: endsWith(matrix.target, '-linux-musl')
         shell: bash
         run: |
-          bin="target/${{ matrix.target }}/release/memflush"
+          bin="target/${{ matrix.target }}/release/mfl"
           file "$bin"
           if ldd "$bin" 2>&1 | grep -q "libc.so"; then
             echo "ERROR: expected static musl binary without glibc dependency" >&2
@@ -75,18 +75,18 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          tar -C target/${{ matrix.target }}/release -czf dist/memflush-${{ matrix.target }}.tar.gz memflush
+          tar -C target/${{ matrix.target }}/release -czf dist/mfl-${{ matrix.target }}.tar.gz mfl
 
       - name: Package archive (Windows)
         if: matrix.ext == 'zip'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path target/${{ matrix.target }}/release/memflush.exe -DestinationPath dist/memflush-${{ matrix.target }}.zip
+          Compress-Archive -Path target/${{ matrix.target }}/release/mfl.exe -DestinationPath dist/mfl-${{ matrix.target }}.zip
 
       - uses: actions/upload-artifact@v4
         with:
-          name: memflush-${{ matrix.target }}
+          name: mfl-${{ matrix.target }}
           path: dist/*
 
   build_macos:
@@ -123,12 +123,12 @@ jobs:
           mkdir -p dist
           for target in aarch64-apple-darwin x86_64-apple-darwin; do
             cargo zigbuild --release --locked --target "$target"
-            tar -C "target/$target/release" -czf "dist/memflush-$target.tar.gz" memflush
+            tar -C "target/$target/release" -czf "dist/mfl-$target.tar.gz" mfl
           done
 
       - uses: actions/upload-artifact@v4
         with:
-          name: memflush-macos
+          name: mfl-macos
           path: dist/*
 
   release:
@@ -146,7 +146,7 @@ jobs:
       - name: Generate SHA256SUMS.txt
         run: |
           cd artifacts
-          sha256sum memflush-* > SHA256SUMS.txt
+          sha256sum mfl-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - uses: softprops/action-gh-release@v2
@@ -154,7 +154,7 @@ jobs:
           tag_name: ${{ inputs.tag_name || github.ref_name }}
           generate_release_notes: true
           files: |
-            artifacts/memflush-*
+            artifacts/mfl-*
             artifacts/SHA256SUMS.txt
 
   publish_crates:
@@ -197,7 +197,7 @@ jobs:
           path: artifacts
           merge-multiple: true
 
-      - name: Update Formula/memflush.rb in devxdh/homebrew-tap
+      - name: Update Formula/mfl.rb in devxdh/homebrew-tap
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           RELEASE_TAG: ${{ inputs.tag_name || github.ref_name }}
@@ -208,16 +208,16 @@ jobs:
           fi
 
           VERSION="${RELEASE_TAG#v}"
-          SHA_MAC_ARM=$(sha256sum artifacts/memflush-aarch64-apple-darwin.tar.gz | awk '{print $1}')
-          SHA_MAC_X64=$(sha256sum artifacts/memflush-x86_64-apple-darwin.tar.gz | awk '{print $1}')
-          SHA_LIN_ARM=$(sha256sum artifacts/memflush-aarch64-unknown-linux-musl.tar.gz | awk '{print $1}')
-          SHA_LIN_X64=$(sha256sum artifacts/memflush-x86_64-unknown-linux-musl.tar.gz | awk '{print $1}')
+          SHA_MAC_ARM=$(sha256sum artifacts/mfl-aarch64-apple-darwin.tar.gz | awk '{print $1}')
+          SHA_MAC_X64=$(sha256sum artifacts/mfl-x86_64-apple-darwin.tar.gz | awk '{print $1}')
+          SHA_LIN_ARM=$(sha256sum artifacts/mfl-aarch64-unknown-linux-musl.tar.gz | awk '{print $1}')
+          SHA_LIN_X64=$(sha256sum artifacts/mfl-x86_64-unknown-linux-musl.tar.gz | awk '{print $1}')
 
           git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/devxdh/homebrew-tap.git" tap
           cd tap
           mkdir -p Formula
-          cat > Formula/memflush.rb <<EOF
-          class Memflush < Formula
+          cat > Formula/mfl.rb <<EOF
+          class Mfl < Formula
             desc "Local HTTP proxy that caps coding-agent context growth without breaking prompt caching"
             homepage "https://github.com/devxdh/memflush"
             version "${VERSION}"
@@ -225,40 +225,40 @@ jobs:
 
             on_macos do
               if Hardware::CPU.arm?
-                url "https://github.com/devxdh/memflush/releases/download/v${VERSION}/memflush-aarch64-apple-darwin.tar.gz"
+                url "https://github.com/devxdh/memflush/releases/download/v${VERSION}/mfl-aarch64-apple-darwin.tar.gz"
                 sha256 "${SHA_MAC_ARM}"
               else
-                url "https://github.com/devxdh/memflush/releases/download/v${VERSION}/memflush-x86_64-apple-darwin.tar.gz"
+                url "https://github.com/devxdh/memflush/releases/download/v${VERSION}/mfl-x86_64-apple-darwin.tar.gz"
                 sha256 "${SHA_MAC_X64}"
               end
             end
 
             on_linux do
               if Hardware::CPU.arm? && Hardware::CPU.is_64_bit?
-                url "https://github.com/devxdh/memflush/releases/download/v${VERSION}/memflush-aarch64-unknown-linux-musl.tar.gz"
+                url "https://github.com/devxdh/memflush/releases/download/v${VERSION}/mfl-aarch64-unknown-linux-musl.tar.gz"
                 sha256 "${SHA_LIN_ARM}"
               else
-                url "https://github.com/devxdh/memflush/releases/download/v${VERSION}/memflush-x86_64-unknown-linux-musl.tar.gz"
+                url "https://github.com/devxdh/memflush/releases/download/v${VERSION}/mfl-x86_64-unknown-linux-musl.tar.gz"
                 sha256 "${SHA_LIN_X64}"
               end
             end
 
             def install
-              bin.install "memflush"
+              bin.install "mfl"
             end
 
             test do
-              assert_match "memflush #{version}", shell_output("#{bin}/memflush --version")
+              assert_match "mfl #{version}", shell_output("#{bin}/mfl --version")
             end
           end
           EOF
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Formula/memflush.rb
+          git add Formula/mfl.rb
           if git diff --cached --quiet; then
-            echo "Formula/memflush.rb already up to date."
+            echo "Formula/mfl.rb already up to date."
           else
-            git commit -m "memflush ${VERSION}"
+            git commit -m "mfl ${VERSION}"
             git push
           fi

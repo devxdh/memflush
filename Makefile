@@ -18,8 +18,8 @@ test: ## Run offline unit and loopback contract tests
 check: fmt lint doc test ## Run all local CI checks
 	bash -n install.sh
 
-build: ## Build stripped release binary at target/release/memflush
+build: ## Build stripped release binary at target/release/mfl
 	cargo build --release --locked
 
 smoke: build ## Run offline proxy self-checks
-	./target/release/memflush smoke --offline
+	./target/release/mfl smoke --offline

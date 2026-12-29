@@ -8,8 +8,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use toml_edit::{DocumentMut, Item, Table, value};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub const DEFAULT_BASE_HOST_URL: &str = "http://127.0.0.1:8787";
 pub const RESERVED_CODEX_PROVIDERS: &[&str] = &["openai", "ollama", "lmstudio"];
@@ -246,8 +249,13 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
     }
-    let tmp = path.with_extension(format!("memflush.tmp.{}", std::process::id()));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("mfl.tmp.{}.{seq}", std::process::id()));
+    let existing_perms = std::fs::metadata(path).ok().map(|m| m.permissions());
     std::fs::write(&tmp, data).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    if let Some(perms) = existing_perms {
+        let _ = std::fs::set_permissions(&tmp, perms);
+    }
     std::fs::rename(&tmp, path)
         .map_err(|e| format!("rename {} -> {}: {e}", tmp.display(), path.display()))
 }

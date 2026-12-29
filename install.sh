@@ -2,7 +2,7 @@
 set -euo pipefail
 
 REPO="devxdh/memflush"
-BIN_NAME="memflush"
+BIN_NAME="mfl"
 VERSION="${MEMFLUSH_VERSION:-latest}"
 INSTALL_DIR="${MEMFLUSH_INSTALL_DIR:-${HOME}/.local/bin}"
 
@@ -75,7 +75,14 @@ main() {
   trap 'rm -rf "$tmp_dir"' EXIT
 
   echo "Downloading ${archive_name}..."
-  curl -fsSL "${base_url}/${archive_name}" -o "${tmp_dir}/${archive_name}"
+  local extracted_bin="$BIN_NAME"
+  if ! curl -fsSL "${base_url}/${archive_name}" -o "${tmp_dir}/${archive_name}"; then
+    # Fallback for older releases (<= v0.2.0) published under the `memflush-*` binary name.
+    archive_name="memflush-${target}.tar.gz"
+    extracted_bin="memflush"
+    echo "Falling back to ${archive_name}..."
+    curl -fsSL "${base_url}/${archive_name}" -o "${tmp_dir}/${archive_name}"
+  fi
   curl -fsSL "${base_url}/SHA256SUMS.txt" -o "${tmp_dir}/SHA256SUMS.txt"
 
   echo "Verifying SHA-256 checksum..."
@@ -83,15 +90,16 @@ main() {
 
   mkdir -p "$INSTALL_DIR"
   tar -xzf "${tmp_dir}/${archive_name}" -C "$tmp_dir"
-  install -m 0755 "${tmp_dir}/${BIN_NAME}" "${INSTALL_DIR}/${BIN_NAME}"
+  install -m 0755 "${tmp_dir}/${extracted_bin}" "${INSTALL_DIR}/${BIN_NAME}"
 
   echo "Installed ${BIN_NAME} to ${INSTALL_DIR}/${BIN_NAME}"
   if [ "${MEMFLUSH_SETUP:-0}" = "1" ]; then
     "${INSTALL_DIR}/${BIN_NAME}" setup --start --yes
   else
     echo "Next steps:"
-    echo "  memflush setup --start   # start local proxy service and configure API-key agents"
-    echo "  memflush doctor          # verify proxy, env vars, and harness wiring"
+    echo "  mfl setup --start   # start local proxy service and configure API-key agents"
+    echo "  mfl smoke           # test local proxy and any exported API key"
+    echo "  mfl doctor          # verify proxy, env vars, and harness wiring"
   fi
   case ":${PATH}:" in
     *":${INSTALL_DIR}:"*) ;;

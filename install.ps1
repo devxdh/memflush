@@ -1,9 +1,10 @@
 $ErrorActionPreference = 'Stop'
 
 $Repo = 'devxdh/memflush'
-$BinName = 'memflush.exe'
+$BinName = 'mfl.exe'
 $Target = 'x86_64-pc-windows-msvc'
-$Archive = "memflush-$Target.zip"
+$Archive = "mfl-$Target.zip"
+$ExtractedBin = $BinName
 $Version = if ($env:MEMFLUSH_VERSION) { $env:MEMFLUSH_VERSION } else { 'latest' }
 $InstallDir = if ($env:MEMFLUSH_INSTALL_DIR) { $env:MEMFLUSH_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'memflush\bin' }
 
@@ -21,7 +22,16 @@ try {
     $SumsPath = Join-Path $TmpDir 'SHA256SUMS.txt'
 
     Write-Host "Downloading $Archive..."
-    Invoke-WebRequest -Uri "$BaseUrl/$Archive" -OutFile $ArchivePath
+    try {
+        Invoke-WebRequest -Uri "$BaseUrl/$Archive" -OutFile $ArchivePath
+    } catch {
+        # Fallback for older releases (<= v0.2.0) published under the `memflush-*` binary name.
+        $Archive = "memflush-$Target.zip"
+        $ExtractedBin = 'memflush.exe'
+        $ArchivePath = Join-Path $TmpDir $Archive
+        Write-Host "Falling back to $Archive..."
+        Invoke-WebRequest -Uri "$BaseUrl/$Archive" -OutFile $ArchivePath
+    }
     Invoke-WebRequest -Uri "$BaseUrl/SHA256SUMS.txt" -OutFile $SumsPath
 
     Write-Host 'Verifying SHA-256 checksum...'
@@ -45,7 +55,7 @@ try {
 
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     Expand-Archive -Path $ArchivePath -DestinationPath $TmpDir -Force
-    Copy-Item -Path (Join-Path $TmpDir $BinName) -Destination (Join-Path $InstallDir $BinName) -Force
+    Copy-Item -Path (Join-Path $TmpDir $ExtractedBin) -Destination (Join-Path $InstallDir $BinName) -Force
 
     $UserPath = [Environment]::GetEnvironmentVariable('Path', 'User')
     if (-not $UserPath) { $UserPath = '' }
@@ -62,9 +72,9 @@ try {
         & $InstalledBin setup --yes
     } else {
         Write-Host "Next steps:"
-        Write-Host "  memflush serve    # start local proxy on http://127.0.0.1:8787"
-        Write-Host "  memflush setup    # configure API-key coding agents"
-        Write-Host "  memflush doctor   # verify proxy, env vars, and harness wiring"
+        Write-Host "  mfl setup     # configure API-key coding agents"
+        Write-Host "  mfl smoke     # test local proxy and any exported API key"
+        Write-Host "  mfl doctor    # verify proxy, env vars, and harness wiring"
     }
 }
 finally {

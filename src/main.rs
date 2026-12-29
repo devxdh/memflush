@@ -43,7 +43,7 @@ fn main() {
         "doctor" => cmd_doctor(&args[1..]),
         "uninstall" => cmd_uninstall(&args[1..]),
         "-v" | "--version" | "version" => {
-            println!("memflush {}", env!("CARGO_PKG_VERSION"));
+            println!("mfl {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         "-h" | "--help" | "help" => {
@@ -52,10 +52,10 @@ fn main() {
         }
         other => {
             let hint = did_you_mean(other, SUBCOMMANDS)
-                .map(|m| format!(" Did you mean `memflush {m}`?"))
+                .map(|m| format!(" Did you mean `mfl {m}`?"))
                 .unwrap_or_default();
             Err(format!(
-                "unknown subcommand '{other}'.{hint} Run `memflush --help`."
+                "unknown subcommand '{other}'.{hint} Run `mfl --help`."
             ))
         }
     };
@@ -68,26 +68,21 @@ fn main() {
 
 fn print_help() {
     println!(
-        "memflush {} - local HTTP proxy for API-key coding agents\n\n\
-         Usage:\n  \
-           memflush setup [tool] [flags]     Detect and configure API-key coding agents\n  \
-           memflush smoke [provider] [flags] Run local proxy and live TLS/SSE smoke tests\n  \
-           memflush stats [flags]            View local payload/cache savings and export cards\n  \
-           memflush doctor [flags]           Check proxy health, env vars, and agent wiring\n  \
-           memflush serve [flags]            Start proxy in foreground on 127.0.0.1:8787\n  \
-           memflush service <action> [flags] Manage background service (install|start|stop|status|uninstall)\n  \
-           memflush uninstall [tool]         Revert memflush config changes cleanly\n  \
-           memflush --version                Print version\n\n\
+        "memflush (mfl) {} - local HTTP proxy for API-key coding agents\n\n\
+         Commands:\n  \
+           mfl setup [tool]      Connect your API-key agents (backs up configs first)\n  \
+           mfl smoke [provider]  Test local proxy and real API keys end to end\n  \
+           mfl stats             View saved context, cache hit rate, and cards\n  \
+           mfl doctor            Check port, API key env vars, and agent setup\n  \
+           mfl serve             Run proxy in foreground on 127.0.0.1:8787\n  \
+           mfl service <action>  Manage background service (install|start|stop|status|uninstall)\n  \
+           mfl uninstall [tool]  Revert config changes cleanly\n  \
+           mfl --version         Print version\n\n\
          Quick start:\n  \
-           memflush setup --start            Start user service and configure detected agents\n  \
-           memflush smoke                    Test local proxy + any exported API key\n  \
-           memflush stats --card             Export a shareable PNG/SVG stats card\n\n\
-         Supported tools: claude, codex, pi, opencode, hermes, openclaw\n\
-         Wire routes:\n  \
-           /v1/messages          Anthropic Messages API (masking + SSE)\n  \
-           /v1/chat/completions  OpenAI / Groq / OpenRouter (masking + SSE)\n  \
-           /v1/responses         OpenAI / Groq Responses API (passthrough + SSE only in v1)\n\n\
-         Defaults: --cliff-tokens 55000 --flush-cooldown-turns 30 --min-item-tokens 1500 --cache-ttl 270 --keep-recent 4",
+           mfl setup --start     Start service and configure detected agents\n  \
+           mfl smoke             Verify local proxy + any exported API key\n  \
+           mfl stats --card      Export a shareable PNG/SVG stats card\n\n\
+         Run `mfl <command> --help` for flags and defaults.",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -163,7 +158,7 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Usage: memflush serve [--host 127.0.0.1] [--port 8787] [--cliff-tokens 55000] [--flush-cooldown-turns 30]\n  \
+                    "Usage: mfl serve [--host 127.0.0.1] [--port 8787] [--cliff-tokens 55000] [--flush-cooldown-turns 30]\n  \
                      [--min-item-tokens 1500] [--cache-ttl 270] [--keep-recent 4] [--min-roi 1.15] [--rate-card NAME]\n  \
                      [--state-dir DIR] [--bypass] [--no-stats]\n  \
                      [--anthropic-upstream {DEFAULT_ANTHROPIC_UPSTREAM}]\n  \
@@ -219,7 +214,7 @@ fn cmd_service(args: &[String]) -> Result<(), String> {
             }
             "-h" | "--help" => {
                 println!(
-                    "Usage: memflush service <install|start|stop|status|uninstall> [--port 8787] [--cliff-tokens 55000] [--flush-cooldown-turns 30]"
+                    "Usage: mfl service <install|start|stop|status|uninstall> [--port 8787] [--cliff-tokens 55000] [--flush-cooldown-turns 30]"
                 );
                 return Ok(());
             }
@@ -262,9 +257,10 @@ fn cmd_setup(args: &[String]) -> Result<(), String> {
             "-y" | "--yes" => opts.yes = true,
             "--start" => opts.start_service = true,
             "--skip-smoke" => opts.skip_smoke = true,
+            "--verbose" | "-v" => opts.verbose = true,
             "-h" | "--help" => {
                 println!(
-                    "Usage: memflush setup [claude|codex|pi|opencode|hermes|openclaw] [flags]\n  \
+                    "Usage: mfl setup [claude|codex|pi|opencode|hermes|openclaw] [flags]\n  \
                      --upstream anthropic|openai|groq|openrouter\n  \
                      --env-key VAR_NAME          Env var name (never a raw key)\n  \
                      --model MODEL_ID\n  \
@@ -273,7 +269,8 @@ fn cmd_setup(args: &[String]) -> Result<(), String> {
                      --start                     Install and start background user service if not running\n  \
                      --dry-run                   Print planned changes without writing files\n  \
                      --yes, -y                   Configure all detected harnesses non-interactively\n  \
-                     --skip-smoke                Skip live smoke probe"
+                     --skip-smoke                Skip live smoke probe\n  \
+                     --verbose, -v               Show backup paths and patcher details"
                 );
                 return Ok(());
             }
@@ -315,7 +312,7 @@ fn cmd_smoke(args: &[String]) -> Result<(), String> {
             "--no-color" => opts.no_color = true,
             "-h" | "--help" => {
                 println!(
-                    "Usage: memflush smoke [anthropic|openai|groq|openrouter|all] [flags]\n  \
+                    "Usage: mfl smoke [anthropic|openai|groq|openrouter|all] [flags]\n  \
                      --model MODEL_ID            Override probe model ID\n  \
                      --env-file PATH             Read allowed API key env vars from a .env file\n  \
                      --port 8787                 Target a running daemon on this loopback port\n  \
@@ -371,7 +368,7 @@ fn cmd_stats(args: &[String]) -> Result<(), String> {
             "--no-color" => opts.no_color = true,
             "-h" | "--help" => {
                 println!(
-                    "Usage: memflush stats [flags]\n  \
+                    "Usage: mfl stats [flags]\n  \
                      --provider NAME             Filter by provider (anthropic, openai, groq, openrouter)\n  \
                      --since WINDOW              Filter time window (e.g. 24h, 7d, 30d)\n  \
                      --rate PRESET|$/1M          Pricing preset (sonnet, opus, haiku, openai, helium, flash_lite)\n  \
@@ -410,7 +407,7 @@ fn cmd_doctor(args: &[String]) -> Result<(), String> {
             "--no-color" => no_color = true,
             "-h" | "--help" => {
                 println!(
-                    "Usage: memflush doctor [--port 8787] [--host-url {DEFAULT_BASE_HOST_URL}] [--no-color]"
+                    "Usage: mfl doctor [--port 8787] [--host-url {DEFAULT_BASE_HOST_URL}] [--no-color]"
                 );
                 return Ok(());
             }
@@ -432,7 +429,7 @@ fn cmd_uninstall(args: &[String]) -> Result<(), String> {
             "--restore-backup" => restore_backup = true,
             "-h" | "--help" => {
                 println!(
-                    "Usage: memflush uninstall [claude|codex|pi|opencode|hermes|openclaw] [--all] [--restore-backup]"
+                    "Usage: mfl uninstall [claude|codex|pi|opencode|hermes|openclaw] [--all] [--restore-backup]"
                 );
                 return Ok(());
             }

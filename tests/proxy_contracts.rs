@@ -263,6 +263,115 @@ fn loopback_contracts_anthropic_groq_responses_sse_and_tools() {
 }
 
 #[test]
+fn trace_405_and_get_do_not_mutate_state_and_long_sse_preserves_usage() {
+    use memflush::mask::{ProviderKind, est_tokens, extract_usage, is_edit_failure};
+
+    // Long (>64 KB) Anthropic SSE stream where message_start is at the very start.
+    let pad = "a".repeat(80_000);
+    let long_anth_sse = format!(
+        "event: message_start\ndata: {{\"type\":\"message_start\",\"message\":{{\"usage\":{{\"input_tokens\":1200,\"cache_read_input_tokens\":900}}}}}}\n\n\
+         event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"delta\":{{\"type\":\"text_delta\",\"text\":\"{pad}\"}}}}\n\n\
+         event: message_delta\ndata: {{\"type\":\"message_delta\",\"usage\":{{\"output_tokens\":25}}}}\n\n"
+    );
+    let (anth_url, _anth_cap) = spawn_mock_upstream("anthropic", true, long_anth_sse);
+    let stats_path = std::env::temp_dir().join(format!(
+        "mfl-long-sse-{}.tsv",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = Arc::new(
+        ProxyServer::new(
+            MaskConfig::default(),
+            Upstreams {
+                anthropic: anth_url,
+                openai: "http://127.0.0.1:9".to_string(),
+                groq: "http://127.0.0.1:9".to_string(),
+                openrouter: "http://127.0.0.1:9".to_string(),
+            },
+        )
+        .with_stats_path(Some(stats_path.clone())),
+    );
+    let srv_ref = Arc::clone(&srv);
+    thread::spawn(move || {
+        let _ = srv_ref.serve_listener(listener);
+    });
+    thread::sleep(Duration::from_millis(25));
+    let proxy_url = format!("http://{addr}");
+
+    // TRACE /v1/messages -> 405 WITHOUT incrementing requests or creating a session.
+    {
+        let mut s = std::net::TcpStream::connect(addr).unwrap();
+        let body = r#"{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"hi"}]}"#;
+        write!(
+            s,
+            "TRACE /v1/messages HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 405"), "got: {resp}");
+        assert_eq!(srv.core.stats().requests, 0);
+        assert_eq!(srv.core.stats().active_sessions, 0);
+    }
+
+    // Malformed Content-Length -> 400 Bad Request instead of silently reading 0 bytes.
+    {
+        let mut s = std::net::TcpStream::connect(addr).unwrap();
+        write!(
+            s,
+            "POST /v1/messages HTTP/1.1\r\nHost: {addr}\r\nContent-Length: notanumber\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut resp = String::new();
+        s.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 400"), "got: {resp}");
+    }
+
+    // Long (>64 KB) Anthropic SSE stream still records message_start prompt/cached tokens.
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(5)))
+        .build()
+        .into();
+    let req_body = json!({
+        "model": "claude-sonnet-4-6",
+        "stream": true,
+        "messages": [{"role": "user", "content": "hi"}]
+    });
+    let mut r = agent
+        .post(&format!("{proxy_url}/v1/messages"))
+        .header("content-type", "application/json")
+        .header("x-api-key", "test-key")
+        .send(serde_json::to_vec(&req_body).unwrap().as_slice())
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 200);
+    let _ = r.body_mut().read_to_string().unwrap();
+
+    let st = memflush::stats::load_stats_from_path(&stats_path, None, None);
+    assert_eq!(st.requests, 1);
+    assert_eq!(st.prompt_tokens, 2_100);
+    assert_eq!(st.cached_tokens, 900);
+    let _ = std::fs::remove_file(&stats_path);
+
+    // Zero-alloc token estimator, case-insensitive error check, and spaceless SSE data: line.
+    assert!(est_tokens(&json!({"a": "hello world", "b": [1, 2, 3]})) >= 6);
+    assert!(is_edit_failure(&json!({"text": "File Not Found"})));
+    assert!(is_edit_failure(&json!({"error": "boom"})));
+    assert!(!is_edit_failure(&json!({"ok": "applied cleanly"})));
+    let (pt, ct) = extract_usage(
+        ProviderKind::OpenAi,
+        br#"data:{"usage":{"prompt_tokens":321,"prompt_tokens_details":{"cached_tokens":200}}}"#,
+    );
+    assert_eq!((pt, ct), (321, 200));
+}
+
+#[test]
 fn masking_enforces_cooldown_and_preserves_cache_control_and_sticky_stubs() {
     let core = MaskCore::new(MaskConfig {
         cliff_tokens: 15_000,

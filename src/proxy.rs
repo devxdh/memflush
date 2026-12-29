@@ -259,7 +259,11 @@ impl ProxyServer {
         ensure_tls_provider();
         let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(180)))
+            .timeout_connect(Some(Duration::from_secs(15)))
+            .timeout_send_request(Some(Duration::from_secs(60)))
+            .timeout_recv_response(Some(Duration::from_secs(180)))
+            .timeout_per_read(Some(Duration::from_secs(180)))
+            .timeout_recv_body(None)
             .build();
         Self {
             core: Arc::new(MaskCore::new(mask_cfg)),
@@ -278,7 +282,7 @@ impl ProxyServer {
     pub fn bind_and_serve(self: Arc<Self>, host: &str, port: u16) -> std::io::Result<()> {
         let listener = TcpListener::bind((host, port))?;
         eprintln!(
-            "memflush listening on http://{host}:{port} (cliff_tokens={}, flush_cooldown_turns={}, /v1/responses=passthrough)",
+            "mfl listening on http://{host}:{port} (cliff_tokens={}, flush_cooldown_turns={}, /v1/responses=passthrough)",
             self.core.cfg.cliff_tokens, self.core.cfg.flush_cooldown_turns
         );
         self.serve_listener(listener)
@@ -308,6 +312,23 @@ impl ProxyServer {
         let req = match read_http_request(&mut stream) {
             Ok(Some(r)) => r,
             Ok(None) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
+                let body = serde_json::to_vec(&json!({
+                    "error": {
+                        "type": "invalid_request",
+                        "message": e.to_string()
+                    }
+                }))
+                .unwrap_or_default();
+                return write_simple_response(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    "application/json",
+                    &body,
+                    &[],
+                );
+            }
             Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
                 let body = serde_json::to_vec(&json!({
                     "error": {
@@ -373,6 +394,27 @@ impl ProxyServer {
             );
         };
 
+        if !matches!(
+            req.method.as_str(),
+            "GET" | "HEAD" | "OPTIONS" | "DELETE" | "PUT" | "PATCH" | "POST"
+        ) {
+            let body = serde_json::to_vec(&json!({
+                "error": {
+                    "type": "method_not_allowed",
+                    "message": format!("unsupported HTTP method: {}", req.method)
+                }
+            }))
+            .unwrap_or_default();
+            return write_simple_response(
+                &mut stream,
+                405,
+                "Method Not Allowed",
+                "application/json",
+                &body,
+                &[],
+            );
+        }
+
         self.core.inc_requests();
 
         let content_type = find_header(&req.headers, "content-type")
@@ -392,7 +434,9 @@ impl ProxyServer {
         let mut did_fail_open = false;
         let provider_label = classify_provider_label(path_no_q, &route.mode);
 
-        if let RouteMode::Mask(provider) = route.mode {
+        if req.method == "POST"
+            && let RouteMode::Mask(provider) = route.mode
+        {
             usage_provider = Some(provider);
             if !self.core.cfg.bypass
                 && !bypass_env
@@ -578,11 +622,19 @@ impl ProxyServer {
 
             let mut reader = resp.body_mut().as_reader();
             let mut buf = [0u8; 4096];
+            // Preserve the start of the stream so Anthropic `message_start` usage
+            // (input_tokens / cache_read_input_tokens) is never dropped on >64 KB streams.
+            let mut head: Vec<u8> = Vec::with_capacity(8192);
             let mut tail: Vec<u8> = Vec::new();
+            const HEAD_CAP: usize = 16_384;
             loop {
                 let n = reader.read(&mut buf)?;
                 if n == 0 {
                     break;
+                }
+                if head.len() < HEAD_CAP {
+                    let take = (HEAD_CAP - head.len()).min(n);
+                    head.extend_from_slice(&buf[..take]);
                 }
                 if tail.len() < 65_536 {
                     tail.extend_from_slice(&buf[..n]);
@@ -600,10 +652,17 @@ impl ProxyServer {
             stream.flush()?;
 
             if let Some(p) = usage_provider {
-                let (pt, ct) = extract_usage(p, &tail);
-                prompt_tokens = pt;
-                cached_tokens = ct;
-                self.core.record_usage(&sess_key, pt, ct);
+                let (pt_t, ct_t) = extract_usage(p, &tail);
+                if pt_t > 0 || ct_t > 0 {
+                    prompt_tokens = pt_t;
+                    cached_tokens = ct_t;
+                } else {
+                    let (pt_h, ct_h) = extract_usage(p, &head);
+                    prompt_tokens = pt_h;
+                    cached_tokens = ct_h;
+                }
+                self.core
+                    .record_usage(&sess_key, prompt_tokens, cached_tokens);
             }
         } else {
             let mut body = Vec::new();
@@ -715,7 +774,12 @@ fn read_http_request(stream: &mut TcpStream) -> std::io::Result<Option<HttpReque
             let key = k.trim().to_string();
             let val = v.trim().to_string();
             if key.eq_ignore_ascii_case("content-length") {
-                content_length = val.parse::<usize>().unwrap_or(0);
+                content_length = val.parse::<usize>().map_err(|_| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!("invalid Content-Length header: {val}"),
+                    )
+                })?;
             } else if key.eq_ignore_ascii_case("transfer-encoding")
                 && val.to_ascii_lowercase().contains("chunked")
             {
@@ -755,8 +819,13 @@ fn read_chunked_body(reader: &mut impl BufRead) -> std::io::Result<Vec<u8>> {
         if reader.read_line(&mut size_line)? == 0 {
             break;
         }
-        let hex = size_line.trim().split(';').next().unwrap_or("0").trim();
-        let size = usize::from_str_radix(hex, 16).unwrap_or(0);
+        let hex = size_line.trim().split(';').next().unwrap_or("").trim();
+        let size = usize::from_str_radix(hex, 16).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("invalid chunk size: {hex}"),
+            )
+        })?;
         if size == 0 {
             let mut trailer = String::new();
             let _ = reader.read_line(&mut trailer);

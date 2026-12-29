@@ -14,7 +14,7 @@ cd memflush
 make check
 ```
 
-Build the stripped release binary at `target/release/memflush`:
+Build the stripped release binary at `target/release/mfl`:
 
 ```bash
 cargo build --release --locked
