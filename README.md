@@ -16,11 +16,11 @@
 <p align="center">
   <a href="#benchmarks">Benchmarks</a> &bull;
   <a href="#install">Install</a> &bull;
+  <a href="#smoke-tests">Smoke tests</a> &bull;
   <a href="#wire-formats">Wire formats</a> &bull;
   <a href="#supported-agents">Agents</a> &bull;
-  <a href="#smoke-tests">Smoke tests</a> &bull;
-  <a href="#see-your-own-savings">Stats</a> &bull;
-  <a href="#questions">FAQ</a>
+  <a href="#questions">FAQ</a> &bull;
+  <a href="./REPORT.md">Report</a>
 </p>
 
 Long coding sessions resend old file reads, command logs, and applied edits on every turn. Naive periodic trimming makes bills worse under modern prompt caching because every mid-session rewrite busts the cached prefix. **memflush** sits locally at `http://127.0.0.1:8787`, waits until a clean task boundary crosses your cliff threshold (`55000` tokens by default), replaces stale payloads with compact deterministic semantic stubs, and locks those stubs in a per-session sticky map so provider prompt caches stay warm. A 30-turn cooldown prevents unprofitable back-to-back cache busts.
@@ -31,21 +31,20 @@ Built strictly for **API-key, BYOK, and custom-gateway users only.** It never re
 
 ## Benchmarks
 
-Full methodology, 3-bucket tables, flush traces, and ablation study: [`BENCHMARKS.md`](./BENCHMARKS.md).
+Full results and methodology: [`REPORT.md`](./REPORT.md).
 
-Summary of the multi-repo paired A/B evaluation (`--cliff-tokens 55000 --flush-cooldown-turns 30`, `658` requests logged, `0` fail-opens, `0` key failovers, `0` parity mismatches, cold cache misses `21 -> 9`, retries `7 -> 4`):
+Paired A/B evaluation (`--cliff-tokens 55000 --flush-cooldown-turns 30`, `658` requests, `0` fail-opens, `0` parity mismatches, cold cache misses `21 -> 9`, retries `7 -> 4`):
 
-| Bucket | Scope | Result (`raw` vs `memflush`) | Important Context |
+| Bucket | Scope | Result (`raw` vs `memflush`) | Notes |
 | :--- | :--- | :--- | :--- |
-| **1. Paired Completion** | `n=1` (`ag_chain_B_config_helpers`, `[verified]`) | Peak `89,218 -> 50,272`, Wall `-44.2%`, Sonnet USD `$1.2154 -> $0.7221` (**-40.6%**) | **`fl=0` flushes.** Stayed under 55K, so savings came from baseline masking, not a cliff flush (`p=1.0000`). |
-| **2. Completion-Rate Win** | `n=1` (`tkr_chain_A_3bugs`, `[legacy_unverified]`) | `raw` hit `1800s` timeout (`55r`, `$3.8026` SN) vs `memflush` completed (`1400s`, `69r`, `$2.6197` SN) | `fl=1@[40]`, peak `127,957 -> 78,697`, `cliff_wins=1, raw_wins=0`. |
-| **3. Warm $/turn Curve** | `n=3` flushed runs (incl. caps) | Avg warm $/turn **-28.8%** FL / **-31.5%** Helium / **-28.0%** GPT / **-27.2%** Sonnet | Includes `rtk_chain_A_3bugs` (`[verified]`) where warm $/turn rose **+5.0% FL / +5.9% SN** while total spend fell **-19.3% / -21.2%** and progress rose from step `2/6` to `5/6`. |
-| **Non-paired run** | `n=1` (`ag_chain_C_deep_hooks`, `[verified]`) | Both completed, both `passed=False (ec=1)`, `fl=0` | Reported transparently; excluded from Buckets 1-3. |
+| **Paired completion** | `n=1` (`ag_chain_B_config_helpers`, `[verified]`) | Wall **-44.2%**, Sonnet `$1.2154 -> $0.7221` (**-40.6%**) | `fl=0` (baseline masking, peak `89,218 -> 50,272`) |
+| **Completion-rate win** | `n=1` (`tkr_chain_A_3bugs`, `[legacy_unverified]`) | `raw` timeout (`1800s`, `$3.8026` SN) vs `memflush` **passed** (`1400s`, `$2.6197` SN) | `fl=1@[40]` (peak `127,957 -> 78,697`) |
+| **Warm $/turn (flushed)** | `n=3` (incl. capped runs) | FL **-28.8%**, Helium **-31.5%**, GPT **-28.0%**, Sonnet **-27.2%** | `rtk_chain_A_3bugs`: warm `+5.0% FL / +5.9% SN`, total `-19.3% / -21.2%` |
 
 **How to read these numbers:**
-- **Prototype footnote:** Multi-repo numbers were collected on the Python reference prototype (commit `9f8c9f976636`) prior to porting the exact deterministic logic into Rust (`memflush` `v0.1.0`).
-- **Small sample size:** Buckets 1 and 2 are `n=1` (`[verified]` and `[legacy_unverified]` tagged explicitly), and buckets are never blended into one headline percentage.
-- **Real tradeoffs shown:** On `rtk_chain_A_3bugs`, flushing at request 51 evicted `23,868` tokens (`78,943 -> 45,978`), then the 30-turn cooldown intentionally blocked a second flush as prompt size climbed to `83,825`, causing a slight `+5.9%` Sonnet warm-turn uptick even though total spend dropped `-21.2%`.
+- **Reference prototype:** Collected on the Python prototype (`9f8c9f976636`) prior to porting the exact deterministic logic into Rust (`memflush` `v0.1.0`).
+- **Separate buckets:** Results are small (`n=1` in Buckets 1 and 2, `n=3` in Bucket 3) and never blended into one headline percentage.
+- **Non-paired run:** `ag_chain_C_deep_hooks` (`[verified]`, `fl=0`) finished on both arms with `passed=False (ec=1)` and is listed in [`REPORT.md`](./REPORT.md).
 
 ---
 
@@ -58,7 +57,7 @@ Pick whichever method you already use:
 curl -fsSL https://raw.githubusercontent.com/devxdh/memflush/main/install.sh | bash
 
 # Rust (Cargo from GitHub)
-cargo install --git https://github.com/devxdh/memflush.git --tag v0.1.0 --locked
+cargo install --git https://github.com/devxdh/memflush.git --tag v0.2.0 --locked
 ```
 
 ```powershell
