@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/devxdh/memflush/compare/v0.4.0...v0.5.0) (2026-12-29)
+
+
+### Features
+
+* add mfl update command and 24h release check ([#6](https://github.com/devxdh/memflush/issues/6)) ([e2b7544](https://github.com/devxdh/memflush/commit/e2b7544269c18978fabaa38ef0bbc2e3b7ee5148))
+
 ## [0.4.0](https://github.com/devxdh/memflush/compare/v0.3.0...v0.4.0) (2026-12-29)
 
 
