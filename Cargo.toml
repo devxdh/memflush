@@ -1,6 +1,6 @@
 [package]
 name = "memflush"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Lightweight local HTTP proxy that caps coding-agent context growth with baseline masking and cooldown-gated cliff flushes."
 license = "MIT"
