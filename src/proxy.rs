@@ -62,6 +62,7 @@ const SKIP_RESP_HEADERS: &[&str] = &[
 ];
 const MAX_REQ_BYTES: usize = 32 * 1024 * 1024;
 
+/// Upstream base URLs for each supported API-key provider.
 #[derive(Debug, Clone)]
 pub struct Upstreams {
     pub anthropic: String,
@@ -81,6 +82,7 @@ impl Default for Upstreams {
     }
 }
 
+/// How a matched route handles the request body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouteMode {
     /// Apply deterministic masking + sticky stubs on JSON request body.
@@ -89,6 +91,7 @@ pub enum RouteMode {
     Passthrough,
 }
 
+/// Resolved upstream URL and handling mode for one incoming HTTP path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteTarget {
     pub mode: RouteMode,
@@ -247,6 +250,7 @@ pub fn join_url(base: &str, fwd_path: &str, query: Option<&str>) -> String {
     full
 }
 
+/// Local loopback HTTP/1.1 proxy server sharing one [`MaskCore`] and [`ureq::Agent`].
 pub struct ProxyServer {
     pub core: Arc<MaskCore>,
     pub upstreams: Arc<Upstreams>,
@@ -279,6 +283,7 @@ impl ProxyServer {
         self
     }
 
+    /// Binds a TCP listener on `host:port` and serves requests forever.
     pub fn bind_and_serve(self: Arc<Self>, host: &str, port: u16) -> std::io::Result<()> {
         let listener = TcpListener::bind((host, port))?;
         eprintln!(
@@ -288,6 +293,7 @@ impl ProxyServer {
         self.serve_listener(listener)
     }
 
+    /// Serves incoming connections from an already-bound listener (handy for tests).
     pub fn serve_listener(self: Arc<Self>, listener: TcpListener) -> std::io::Result<()> {
         for incoming in listener.incoming() {
             match incoming {

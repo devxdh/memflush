@@ -1,3 +1,9 @@
+//! Command-line entrypoint for `mfl` (package `memflush`).
+//!
+//! Parses subcommands (`init`, `start`, `stop`, `smoke`, `stats`, `doctor`,
+//! `serve`, `service`, `uninstall`, and legacy alias `setup`) with zero heavy
+//! CLI framework dependencies.
+
 use memflush::config::{DEFAULT_BASE_HOST_URL, Harness, Upstream};
 use memflush::mask::MaskConfig;
 use memflush::proxy::{
@@ -102,6 +108,7 @@ fn print_help() {
     );
 }
 
+/// Reads the value that follows a CLI flag like `--port 8787`.
 fn take_val(args: &[String], i: &mut usize, flag: &str) -> Result<String, String> {
     *i += 1;
     args.get(*i)

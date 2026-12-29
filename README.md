@@ -20,7 +20,12 @@
   <a href="#wire-formats">Wire formats</a> &bull;
   <a href="#supported-agents">Agents</a> &bull;
   <a href="#questions">FAQ</a> &bull;
-  <a href="./REPORT.md">Report</a>
+  <a href="./REPORT.md">Report</a> &bull;
+  <a href="./ARCHITECTURE.md">Architecture</a>
+</p>
+
+<p align="center">
+  <img src="./assets/demo/mfl-demo.gif" alt="mfl init starts the local proxy and connects agents, mfl smoke verifies health and live SSE routes, the context meter flushes cleanly past the 55K cliff while keeping cache hits warm via sticky stubs, and mfl stats shows the summary." width="840">
 </p>
 
 Long coding sessions resend old file reads, command logs, and applied edits on every turn. Naive periodic trimming makes bills worse under modern prompt caching because every mid-session rewrite busts the cached prefix. **memflush** sits locally at `http://127.0.0.1:8787`, waits until a clean task boundary crosses your cliff threshold (`55000` tokens by default), replaces stale payloads with compact deterministic semantic stubs, and locks those stubs in a per-session sticky map so provider prompt caches stay warm. A 30-turn cooldown prevents unprofitable back-to-back cache busts.
@@ -139,7 +144,11 @@ curl -sS -N http://127.0.0.1:8787/p/groq/openai/v1/responses -H 'content-type: a
 
 ## See your own savings
 
-Every proxied request appends one numeric counter row (`0600` permissions, zero prompt text, zero keys) to `$XDG_STATE_HOME/memflush/stats.tsv`. View your local summary anytime:
+Every proxied request appends one numeric counter row (`0600` permissions, zero prompt text, zero keys) to `$XDG_STATE_HOME/memflush/stats.tsv`. View your local summary or export a shareable PNG/SVG card anytime:
+
+<p align="center">
+  <img src="./assets/images/stats-card.png" alt="Sample memflush stats card showing tokens trimmed, cache-aware estimated net savings, observed prompt cache hit rate, request payload reduction, flushes and sticky turns, proxy reliability, and per-provider bars." width="820">
+</p>
 
 ```bash
 mfl stats                          # terminal summary + per-provider table + live daemon check
@@ -250,4 +259,4 @@ Pass `--bypass` (or set `MEMFLUSH_BYPASS=1`) to turn off masking immediately wit
 
 ## Contributing & Security
 
-Read [CONTRIBUTING.md](./CONTRIBUTING.md), [SECURITY.md](./SECURITY.md), and [AGENTS.md](./AGENTS.md). Licensed under [MIT](./LICENSE).
+Read [ARCHITECTURE.md](./ARCHITECTURE.md), [CONTRIBUTING.md](./CONTRIBUTING.md), [SECURITY.md](./SECURITY.md), and [AGENTS.md](./AGENTS.md). Licensed under [MIT](./LICENSE).

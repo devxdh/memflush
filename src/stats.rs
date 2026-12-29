@@ -1,4 +1,4 @@
-//! Persistent local request/savings tracker and shareable card renderer (`memflush stats`).
+//! Persistent local request/savings tracker and shareable card renderer (`mfl stats`).
 //!
 //! Each proxied request appends one TSV row to `$XDG_STATE_HOME/memflush/stats.tsv`
 //! (with `0o600` permissions on Unix). Records only numeric byte/token counters,
@@ -380,6 +380,7 @@ pub fn load_stats_from_path(
     total
 }
 
+/// Renders the plain terminal summary table and optional live daemon footer.
 pub fn render_stats_card(
     stats: &DetailedStats,
     provider_filter: Option<&str>,
@@ -817,6 +818,7 @@ pub fn render_svg_card(
     svg
 }
 
+/// Builds machine-readable JSON for `mfl stats --json`.
 pub fn render_json(stats: &DetailedStats, rate: &RateSpec, live_stats: Option<&Value>) -> Value {
     let providers: Vec<Value> = stats
         .by_provider

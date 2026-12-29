@@ -1,10 +1,15 @@
-//! Deterministic context masking engine ported from `exp_mask/mask_engine.py`
-//! and `exp_mask/proxy.py` (commit `9f8c9f976636`).
+//! Zero-allocation-friendly helpers and core engine for `mfl`.
 //!
-//! Zero ML, zero external runtime dependencies. Maintains a per-session sticky
-//! stub map so once a historical tool call or tool result is replaced at a clean
-//! task boundary, every subsequent turn reapplies the exact same byte-identical
-//! stub and keeps provider prompt caches warm.
+//! The idea is simple: rewriting chat history every few turns breaks provider
+//! prompt caching and raises your bill. Instead, this module:
+//! 1. Reapplies any previously saved stub byte-for-byte ("sticky map").
+//! 2. Waits for a clean user turn boundary and either a big prompt
+//!    (`cliff_tokens`, default `55,000`) or an idle cold cache (`cache_ttl_secs`).
+//! 3. Respects a turn cooldown (`flush_cooldown_turns`, default `30`) and
+//!    checks break-even ROI before busting a warm cache.
+//! 4. Keeps recent turns, failed edits, and sibling `cache_control` markers intact.
+//!
+//! No ML models, no background LLM calls, and no raw API keys are ever stored.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -25,6 +30,8 @@ pub struct RateCard {
     pub output_per_1m: f64,
 }
 
+/// Looks up a built-in provider pricing card (`fresh`, `cache_read`, `output` per 1M tokens).
+/// Falls back to a low-cost Flash Lite style card for unknown names.
 pub fn rate_card(name: &str) -> RateCard {
     match name {
         "claude_sonnet" | "anthropic" => RateCard {
@@ -50,6 +57,7 @@ pub fn rate_card(name: &str) -> RateCard {
     }
 }
 
+/// Wire shape used by a request body (`Anthropic` Messages vs `OpenAI` Chat Completions).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProviderKind {
     Anthropic,
@@ -65,6 +73,7 @@ impl ProviderKind {
     }
 }
 
+/// Tuning knobs for baseline masking, cliff flushes, cooldown, and disk persistence.
 #[derive(Debug, Clone)]
 pub struct MaskConfig {
     pub cliff_tokens: usize,
@@ -102,6 +111,8 @@ impl Default for MaskConfig {
     }
 }
 
+/// Per-session state persisted as JSON when `--state-dir` is enabled.
+/// Stores committed stubs verbatim so later turns keep the prompt prefix identical.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SessionState {
     pub turn_count: usize,
@@ -117,6 +128,7 @@ pub struct SessionState {
     pub last_seen: f64,
 }
 
+/// Live in-memory counters returned by `GET /__memflush/stats`.
 #[derive(Debug, Clone, Serialize)]
 pub struct ProxyStats {
     pub requests: usize,
@@ -135,6 +147,7 @@ pub struct ProxyStats {
     pub bypass: bool,
 }
 
+/// Decision label recorded in `X-Memflush-Event` and `stats.tsv` for each request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MaskEvent {
     Pass,
@@ -156,6 +169,7 @@ impl MaskEvent {
     }
 }
 
+/// Result returned after inspecting and optionally rewriting one request body.
 #[derive(Debug, Clone)]
 pub struct TransformOutcome {
     pub changed: bool,
@@ -176,6 +190,7 @@ struct Inner {
     total_suffix_busted: usize,
 }
 
+/// Thread-safe masking engine shared across all proxy connection threads.
 pub struct MaskCore {
     pub cfg: MaskConfig,
     inner: Mutex<Inner>,
@@ -1148,6 +1163,7 @@ pub fn est_json_bytes(val: &Value) -> usize {
     }
 }
 
+/// Estimates token count (`~bytes / 4`) without serializing the JSON value.
 pub fn est_obj_tokens(map: &Map<String, Value>) -> usize {
     let mut n = 2usize;
     for (i, (k, v)) in map.iter().enumerate() {
@@ -1159,6 +1175,7 @@ pub fn est_obj_tokens(map: &Map<String, Value>) -> usize {
     (n / 4).max(1)
 }
 
+/// Estimates token count (`~bytes / 4`) for any JSON value without allocating.
 pub fn est_tokens(val: &Value) -> usize {
     match val {
         Value::Null => 0,
@@ -1167,6 +1184,7 @@ pub fn est_tokens(val: &Value) -> usize {
     }
 }
 
+/// Estimates token count (`~bytes / 4`) for a plain string slice.
 pub fn est_str_tokens(s: &str) -> usize {
     (s.len() / 4).max(1)
 }
@@ -1191,6 +1209,9 @@ fn contains_ascii_ci(haystack: &str, needle_lower: &[u8]) -> bool {
     false
 }
 
+/// Returns true if a tool result looks like a failed edit or error output.
+///
+/// Failed edits are kept verbatim so the model never forgets what went wrong.
 pub fn is_edit_failure(resp: &Value) -> bool {
     const NEEDLES: &[&[u8]] = &[
         b"not found",
@@ -1435,6 +1456,8 @@ fn extract_syms(text: &str, limit: usize) -> Vec<String> {
     out
 }
 
+/// Builds a short semantic stub for a successfully applied edit or write call.
+/// Keeps the file path, line count, key symbols, or a tiny diff summary.
 pub fn stub_edit_args(name: &str, args: &Map<String, Value>) -> Value {
     let path = first_str(args, &["Path", "TargetFile", "path", "file_path"]).unwrap_or("?");
     if name == "write_file" {
@@ -1490,6 +1513,8 @@ pub fn stub_edit_args(name: &str, args: &Map<String, Value>) -> Value {
     })
 }
 
+/// Builds a short semantic stub for an old tool result (file read, shell output, etc.).
+/// Keeps path, line range, symbols, exit line, and key test/error summary lines.
 pub fn stub_tool_response(name: &str, args: &Map<String, Value>, raw_text: &str) -> String {
     let raw_b = serde_json::to_vec(&json!({ "output": raw_text }))
         .map(|b| b.len())
