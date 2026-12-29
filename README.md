@@ -41,7 +41,7 @@ In long coding sessions, **memflush** keeps your prompt size smaller without con
 | **Hard multi-bug task** | Timed out at 30 min (`$3.80`) | **Finished & passed in 23 min (`$2.62`)** | One clean flush kept the prompt under `79K` instead of growing past `128K`. |
 | **Long sessions (avg cost/turn)** | Baseline | **27% to 32% cheaper per turn** | Measured across 3 flushed runs (lower on Flash Lite, Helium, GPT, and Sonnet rate cards). |
 
-**A few honest caveats:**
+**A few caveats:**
 - **Early small sample:** These numbers come from a small test set run on our Python prototype before porting the exact same logic to Rust. Full per-task breakdowns (including one task that failed on both setups) are in [`REPORT.md`](./REPORT.md).
 - **One tradeoff worth knowing:** On one long task (`rtk_chain_A_3bugs`), cost per turn ticked up about **5% to 6%** while the 30-turn cooldown waited before flushing again, even though total spend was still **19% to 21% lower** and the agent got further (step 5/6 vs 2/6).
 - **Not blended together:** We keep completed, timed-out, and per-turn numbers separate instead of claiming one flashy headline percentage.
