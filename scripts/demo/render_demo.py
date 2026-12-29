@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Render silky-smooth, high-quality terminal demo assets for memflush (mfl).
+"""Render silky-smooth, full-flow terminal demo assets for memflush (mfl).
+
+Covers all 4 steps in a clean, unhurried 60 FPS timeline:
+  1. Setup   : mfl init opencode --upstream groq --env-key GROQ_API_KEY --model openai/gpt-oss-20b
+  2. Verify  : mfl smoke groq --env-file .env
+  3. Prompt  : opencode --standalone -p "explain src/proxy.rs in 2 lines"
+  4. Stats   : mfl stats --rate groq
 
 Produces:
   - assets/demo/mfl-demo.mp4         (1280x800, 60 FPS, H.264 crf 16, yuv420p, +faststart)
@@ -32,7 +38,7 @@ F_MED = ImageFont.truetype(str(FONT_DIR / "JetBrainsMono-Medium.ttf"), FONT_SIZE
 F_BOLD = ImageFont.truetype(str(FONT_DIR / "JetBrainsMono-Bold.ttf"), FONT_SIZE)
 F_TITLE = ImageFont.truetype(str(FONT_DIR / "JetBrainsMono-Medium.ttf"), TITLE_SIZE)
 
-# Clean dark Vesper Obsidian palette
+# Clean dark palette
 BG = (12, 12, 14)            # #0c0c0e
 BG_BAR = (20, 20, 24)        # #141418
 BORDER = (46, 46, 56)        # subtle window frame
@@ -113,8 +119,8 @@ def measure(spans: Line) -> float:
     return sum(tmp.textlength(t, font=font_for(w)) for t, _, w in spans)
 
 
-def build_frames() -> list[Image.Image]:
-    """Build smooth 60 FPS timeline (~10.7s total) with 1-char-at-a-time typing."""
+def build_frames() -> tuple[list[Image.Image], Image.Image]:
+    """Build smooth 60 FPS timeline covering setup -> verify -> prompt -> stats."""
     frames: list[Image.Image] = []
     lines: list[Line] = []
     prompt: Line = [("memflush ", BLUE, "bold"), ("git:(main) ", PEACH, "reg"), ("$ ", GREEN, "bold")]
@@ -124,48 +130,96 @@ def build_frames() -> list[Image.Image]:
         for _ in range(n):
             frames.append(img)
 
-    def type_smooth(cmd: str, start_prefix: str = "", frames_per_char: int = 2) -> None:
-        """Reveal exactly 1 character per step so typing looks completely smooth."""
+    def type_smooth(
+        cmd: str,
+        *,
+        start_prefix: str = "",
+        with_prompt: bool = True,
+        frames_per_char: int = 2,
+    ) -> None:
+        """Reveal exactly 1 character per step for butter-smooth typing."""
+        pfx: Line = prompt if with_prompt else [("  ", FG, "reg")]
         row_idx = len(lines)
         start_idx = len(start_prefix)
         for i in range(start_idx, len(cmd) + 1):
             shown = cmd[:i]
-            cur = prompt + [(shown, WHITE, "med")]
+            cur = pfx + [(shown, WHITE, "med")]
             img = render_lines(lines + [cur], cursor=(row_idx, PAD_X + measure(cur)))
             for _ in range(frames_per_char):
                 frames.append(img)
-        lines.append(prompt + [(cmd, WHITE, "med")])
+        lines.append(pfx + [(cmd, WHITE, "med")])
 
-    # Frame 1 already displays the prompt and command start (never a blank box).
-    cmd1 = 'opencode --standalone -p "explain src/proxy.rs in 2 lines"'
-    start_shown = "opencode "
-    cur0 = prompt + [(start_shown, WHITE, "med")]
-    hold(render_lines([cur0], cursor=(0, PAD_X + measure(cur0))), 0.28)
+    # --- Scene 1: Setup (mfl init) ---
+    # Frame 1 already shows prompt + command start (never a blank screen).
+    cmd1_a = "mfl init opencode --upstream groq --env-key GROQ_API_KEY \\"
+    cmd1_b = "--model openai/gpt-oss-20b"
+    start1 = "mfl init "
+    cur0 = prompt + [(start1, WHITE, "med")]
+    hold(render_lines([cur0], cursor=(0, PAD_X + measure(cur0))), 0.25)
 
-    # Smooth 1-character typing (2 frames/char @ 60 FPS = 33.3ms/char = 30 chars/sec).
-    type_smooth(cmd1, start_prefix=start_shown, frames_per_char=2)
-    hold(render_lines(lines), 0.38)  # natural beat after Enter
+    type_smooth(cmd1_a, start_prefix=start1, frames_per_char=2)
+    type_smooth(cmd1_b, with_prompt=False, frames_per_char=2)
+    hold(render_lines(lines), 0.32)
 
-    # Clean OpenCode response streaming in smoothly.
+    init_out: list[Line] = [
+        [("  opencode ", WHITE, "med"), ("existing  ", DIM, "reg"), ("GROQ_API_KEY: set", GREEN, "reg")],
+        [("  proxy    ", WHITE, "med"), ("started on http://127.0.0.1:8787 (systemd)", GREEN, "reg")],
+        [("  opencode ", WHITE, "med"), ("configured -> ~/.config/opencode/opencode.json ", FG, "reg"), ("(backup saved)", DIM, "reg")],
+        [("  Done:    ", WHITE, "bold"), ("agents=opencode  proxy=127.0.0.1:8787  next=mfl smoke", CYAN, "reg")],
+        [],
+    ]
+    for ln in init_out:
+        lines.append(ln)
+        hold(render_lines(lines), 0.085)
+    hold(render_lines(lines), 1.45)
+
+    # --- Scene 2: Verify (mfl smoke) ---
+    type_smooth("mfl smoke groq --env-file .env", frames_per_char=2)
+    hold(render_lines(lines), 0.30)
+
+    smoke_out: list[Line] = [
+        [("  target: http://127.0.0.1:8787 (live daemon)", DIM, "reg")],
+        [],
+        [("  [PASS] ", GREEN_B, "bold"), ("GET /__memflush/health -> HTTP 200", FG, "reg")],
+        [("  [PASS] ", GREEN_B, "bold"), ("GET /__memflush/stats  -> HTTP 200", FG, "reg")],
+        [("  [PASS] ", GREEN_B, "bold"), ("POST /v1/not-a-route   -> HTTP 404 (fail-closed)", FG, "reg")],
+        [("  [PASS] ", GREEN_B, "bold"), ("TRACE /v1/messages     -> HTTP 405 (method guard)", FG, "reg")],
+        [("  [PASS] ", GREEN_B, "bold"), ("groq /chat/completions -> HTTP 200, 16 SSE (716 ms)", FG, "reg")],
+        [("  [PASS] ", GREEN_B, "bold"), ("groq /responses pass   -> HTTP 200, 41 SSE (424 ms)", FG, "reg")],
+        [],
+        [("Summary: ", WHITE, "bold"), ("6 passed, 0 skipped, 0 failed", GREEN_B, "bold")],
+    ]
+    for ln in smoke_out:
+        lines.append(ln)
+        hold(render_lines(lines), 0.08)
+
+    mid_snapshot = render_lines(lines)
+    hold(mid_snapshot, 1.90)
+
+    # --- Scene 3: OpenCode prompt through local proxy + Groq ---
+    lines.clear()
+    hold(render_lines(lines + [prompt], cursor=(0, PAD_X + measure(prompt))), 0.20)
+    cmd3 = 'opencode --standalone -p "explain src/proxy.rs in 2 lines"'
+    type_smooth(cmd3, frames_per_char=2)
+    hold(render_lines(lines), 0.35)
+
     lines.append([
         ("  model  ", DIM, "reg"),
         ("memflush/openai/gpt-oss-20b ", CYAN, "reg"),
         ("(groq via :8787)", DIM, "reg"),
     ])
-    hold(render_lines(lines), 0.26)
+    hold(render_lines(lines), 0.24)
     lines.append([])
     lines.append([("  Loopback HTTP/1.1 proxy with route, method, and 32 MiB guards.", FG, "reg")])
-    hold(render_lines(lines), 0.24)
+    hold(render_lines(lines), 0.22)
     lines.append([("  Streams SSE live, reads head+tail usage, fail-opens on bad JSON.", FG, "reg")])
     lines.append([])
-    hold(render_lines(lines), 1.40)  # calm pause so viewers can read the response
+    hold(render_lines(lines), 1.35)
 
-    # Type `mfl stats --rate groq` smoothly 1 character at a time.
-    cmd2 = "mfl stats --rate groq"
-    type_smooth(cmd2, frames_per_char=2)
-    hold(render_lines(lines), 0.35)  # natural beat after Enter
+    # --- Scene 4: mfl stats ---
+    type_smooth("mfl stats --rate groq", frames_per_char=2)
+    hold(render_lines(lines), 0.32)
 
-    # Print the stats table in crisp, steady rhythm (fast and smooth).
     rule = "-" * 68
     stats_lines: list[Line] = [
         [("memflush v0.3.0 | proxy summary", CYAN, "bold")],
@@ -186,22 +240,20 @@ def build_frames() -> list[Image.Image]:
         lines.append(ln)
         hold(render_lines(lines), 0.065)
 
-    # Generous 3.8s hold on the final completed screen.
     hold(render_lines(lines), 3.80)
-    return frames
+    return frames, mid_snapshot
 
 
 def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    frames = build_frames()
+    frames, mid_snapshot = build_frames()
     duration_s = len(frames) / FPS
 
-    # Save lossless poster PNG from the final frame.
     frames[-1].save(OUT_POSTER, optimize=True)
+    mid_snapshot.save("/tmp/mfl-demo-mid-setup-verify.png", optimize=True)
 
     tmp_dir = Path(tempfile.mkdtemp(prefix="mfl-demo-frames-"))
     try:
-        # Hardlink consecutive duplicate frames so saving 600+ frames is instant.
         last_img = None
         last_path = None
         for idx, im in enumerate(frames):
@@ -241,7 +293,7 @@ def main() -> None:
             check=True,
         )
 
-        # 2. Silky-smooth 30 FPS two-pass 256-color palette GIF (zero chunking)
+        # 2. Silky-smooth 30 FPS two-pass 256-color palette GIF
         palette = str(tmp_dir / "palette.png")
         subprocess.run(
             [

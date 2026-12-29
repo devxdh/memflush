@@ -25,7 +25,7 @@
 </p>
 
 <p align="center">
-  <img src="./assets/demo/mfl-demo.gif" alt="Terminal demo showing an OpenCode prompt running through the local memflush proxy on Groq, followed by mfl stats displaying cache hit rate, evicted tokens, and payload reduction." width="840">
+  <img src="./assets/demo/mfl-demo.gif" alt="Terminal demo showing mfl init configuring OpenCode with Groq, mfl smoke verifying local and live TLS/SSE routes, an OpenCode prompt running through the local proxy, and mfl stats displaying cache hit rate, evicted tokens, and payload reduction." width="840">
 </p>
 
 Long coding sessions resend old file reads, command logs, and applied edits on every turn. Naive periodic trimming makes bills worse under modern prompt caching because every mid-session rewrite busts the cached prefix. **memflush** sits locally at `http://127.0.0.1:8787`, waits until a clean task boundary crosses your cliff threshold (`55000` tokens by default), replaces stale payloads with compact deterministic semantic stubs, and locks those stubs in a per-session sticky map so provider prompt caches stay warm. A 30-turn cooldown prevents unprofitable back-to-back cache busts.
