@@ -78,13 +78,14 @@ Under modern prompt caching, that backfires: **rewriting history mid-session inv
 | File | Job in plain English |
 | :--- | :--- |
 | `src/lib.rs` | Exposes all modules so integration tests can test the engine and proxy directly. |
-| `src/main.rs` | CLI parser and command router (`init`, `start`, `stop`, `serve`, `service`, `setup`, `smoke`, `stats`, `doctor`, `uninstall`). |
+| `src/main.rs` | CLI parser and command router (`init`, `start`, `stop`, `serve`, `service`, `setup`, `smoke`, `stats`, `doctor`, `update`, `uninstall`). |
 | `src/mask.rs` | The core masking engine: zero-allocation token estimator, error detector, ROI cut picker, sticky stub builders, session disk persistence, TTL cleanup, and SSE/JSON usage parser. |
 | `src/proxy.rs` | Multi-threaded stdlib `TcpListener` HTTP/1.1 proxy with `ureq`/`rustls` forwarding, provider-prefix routing, method/size guards, chunked streaming, and fail-open handling. |
 | `src/config.rs` | Safe config file patchers and unpatchers for 6 agents (Claude Code, Codex CLI, pi.dev, OpenCode, Hermes Agent, OpenClaw), plus `.bak.<UTC>` backups and `backups.json` rollback manifest. |
 | `src/setup.rs` | User workflows for `mfl init` (with quiet `systemd`/`launchd` service setup), `mfl smoke` (offline + live TLS/SSE), `mfl doctor`, `mfl stats`, and `mfl uninstall`. |
 | `src/stats.rs` | Local `0600` append-only `stats.tsv` ledger, rate-card math, terminal summary table, Markdown `--share` snippet, JSON output, and dependency-free SVG/PNG card exporter. |
 | `src/ui.rs` | `NO_COLOR`-aware ANSI color palette, status tags (`[OK]`, `[PASS]`, `[WARN]`, `[SKIP]`, `[FAIL]`), and Levenshtein typo hints. |
+| `src/update.rs` | `mfl update` installer detection (Homebrew, Cargo, install script), active-service restart, and 24h background GitHub release check. |
 
 ---
 
