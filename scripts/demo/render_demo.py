@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Render silky-smooth, full-flow terminal demo assets for memflush (mfl).
 
-Covers all 4 steps in a clean, unhurried 60 FPS timeline:
-  1. Setup   : mfl init opencode --upstream groq --env-key GROQ_API_KEY --model openai/gpt-oss-20b
-  2. Verify  : mfl smoke groq --env-file .env
-  3. Prompt  : opencode --standalone -p "explain src/proxy.rs in 2 lines"
-  4. Stats   : mfl stats --rate groq
+Covers all 4 steps using simple, everyday commands:
+  1. Setup   : mfl init
+  2. Verify  : mfl smoke
+  3. Prompt  : opencode -p "explain src/proxy.rs in 2 lines"
+  4. Stats   : mfl stats
 
 Produces:
   - assets/demo/mfl-demo.mp4         (1280x800, 60 FPS, H.264 crf 16, yuv420p, +faststart)
@@ -150,16 +150,14 @@ def build_frames() -> tuple[list[Image.Image], Image.Image]:
         lines.append(pfx + [(cmd, WHITE, "med")])
 
     # --- Scene 1: Setup (mfl init) ---
-    # Frame 1 already shows prompt + command start (never a blank screen).
-    cmd1_a = "mfl init opencode --upstream groq --env-key GROQ_API_KEY \\"
-    cmd1_b = "--model openai/gpt-oss-20b"
-    start1 = "mfl init "
+    # Frame 1 already displays the prompt and command (never a blank screen).
+    cmd1 = "mfl init"
+    start1 = "mfl "
     cur0 = prompt + [(start1, WHITE, "med")]
     hold(render_lines([cur0], cursor=(0, PAD_X + measure(cur0))), 0.25)
 
-    type_smooth(cmd1_a, start_prefix=start1, frames_per_char=2)
-    type_smooth(cmd1_b, with_prompt=False, frames_per_char=2)
-    hold(render_lines(lines), 0.32)
+    type_smooth(cmd1, start_prefix=start1, frames_per_char=2)
+    hold(render_lines(lines), 0.35)
 
     init_out: list[Line] = [
         [("  opencode ", WHITE, "med"), ("existing  ", DIM, "reg"), ("GROQ_API_KEY: set", GREEN, "reg")],
@@ -170,12 +168,12 @@ def build_frames() -> tuple[list[Image.Image], Image.Image]:
     ]
     for ln in init_out:
         lines.append(ln)
-        hold(render_lines(lines), 0.085)
-    hold(render_lines(lines), 1.45)
+        hold(render_lines(lines), 0.09)
+    hold(render_lines(lines), 1.50)
 
     # --- Scene 2: Verify (mfl smoke) ---
-    type_smooth("mfl smoke groq --env-file .env", frames_per_char=2)
-    hold(render_lines(lines), 0.30)
+    type_smooth("mfl smoke", frames_per_char=2)
+    hold(render_lines(lines), 0.32)
 
     smoke_out: list[Line] = [
         [("  target: http://127.0.0.1:8787 (live daemon)", DIM, "reg")],
@@ -199,7 +197,7 @@ def build_frames() -> tuple[list[Image.Image], Image.Image]:
     # --- Scene 3: OpenCode prompt through local proxy + Groq ---
     lines.clear()
     hold(render_lines(lines + [prompt], cursor=(0, PAD_X + measure(prompt))), 0.20)
-    cmd3 = 'opencode --standalone -p "explain src/proxy.rs in 2 lines"'
+    cmd3 = 'opencode -p "explain src/proxy.rs in 2 lines"'
     type_smooth(cmd3, frames_per_char=2)
     hold(render_lines(lines), 0.35)
 
@@ -217,7 +215,7 @@ def build_frames() -> tuple[list[Image.Image], Image.Image]:
     hold(render_lines(lines), 1.35)
 
     # --- Scene 4: mfl stats ---
-    type_smooth("mfl stats --rate groq", frames_per_char=2)
+    type_smooth("mfl stats", frames_per_char=2)
     hold(render_lines(lines), 0.32)
 
     rule = "-" * 68
