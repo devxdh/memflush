@@ -31,9 +31,9 @@ Built strictly for **API-key, BYOK, and custom-gateway users only.** It never re
 
 ## Benchmarks
 
-Full 3-bucket tables, flush traces, and earlier ablation study: [`BENCHMARKS.md`](./BENCHMARKS.md).
+Full methodology, 3-bucket tables, flush traces, and ablation study: [`BENCHMARKS.md`](./BENCHMARKS.md).
 
-Summary of the v3 multi-repo overnight benchmark (`--cliff-tokens 55000 --flush-cooldown-turns 30`, `658` requests logged, `0` fail-opens, `0` key failovers, `0` parity mismatches, cold cache misses `21 -> 9`, retries `7 -> 4`):
+Summary of the multi-repo paired A/B evaluation (`--cliff-tokens 55000 --flush-cooldown-turns 30`, `658` requests logged, `0` fail-opens, `0` key failovers, `0` parity mismatches, cold cache misses `21 -> 9`, retries `7 -> 4`):
 
 | Bucket | Scope | Result (`raw` vs `memflush`) | Important Context |
 | :--- | :--- | :--- | :--- |
@@ -43,7 +43,7 @@ Summary of the v3 multi-repo overnight benchmark (`--cliff-tokens 55000 --flush-
 | **Non-paired run** | `n=1` (`ag_chain_C_deep_hooks`, `[verified]`) | Both completed, both `passed=False (ec=1)`, `fl=0` | Reported transparently; excluded from Buckets 1-3. |
 
 **How to read these numbers:**
-- **Prototype footnote:** v3 numbers were collected on the Python prototype (`sliceread` commit `9f8c9f976636`) prior to porting the exact deterministic logic into Rust (`memflush` `v0.1.0`).
+- **Prototype footnote:** Multi-repo numbers were collected on the Python reference prototype (commit `9f8c9f976636`) prior to porting the exact deterministic logic into Rust (`memflush` `v0.1.0`).
 - **Small sample size:** Buckets 1 and 2 are `n=1` (`[verified]` and `[legacy_unverified]` tagged explicitly), and buckets are never blended into one headline percentage.
 - **Real tradeoffs shown:** On `rtk_chain_A_3bugs`, flushing at request 51 evicted `23,868` tokens (`78,943 -> 45,978`), then the 30-turn cooldown intentionally blocked a second flush as prompt size climbed to `83,825`, causing a slight `+5.9%` Sonnet warm-turn uptick even though total spend dropped `-21.2%`.
 
