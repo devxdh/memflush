@@ -94,12 +94,12 @@ main() {
 
   echo "Installed ${BIN_NAME} to ${INSTALL_DIR}/${BIN_NAME}"
   if [ "${MEMFLUSH_SETUP:-0}" = "1" ]; then
-    "${INSTALL_DIR}/${BIN_NAME}" setup --start --yes
+    "${INSTALL_DIR}/${BIN_NAME}" init --yes
   else
     echo "Next steps:"
-    echo "  mfl setup --start   # start local proxy service and configure API-key agents"
-    echo "  mfl smoke           # test local proxy and any exported API key"
-    echo "  mfl doctor          # verify proxy, env vars, and harness wiring"
+    echo "  mfl init      # start local proxy service and configure API-key agents"
+    echo "  mfl smoke     # test local proxy and any exported API key"
+    echo "  mfl doctor    # verify proxy, env vars, and harness wiring"
   fi
   case ":${PATH}:" in
     *":${INSTALL_DIR}:"*) ;;

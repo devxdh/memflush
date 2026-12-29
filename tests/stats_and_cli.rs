@@ -92,6 +92,9 @@ fn stats_ledger_filters_cards_and_svg_are_accurate() {
 
     let md = render_share_card(&all, None, Some("24h"), &rate);
     assert!(md.contains("**memflush (last 24h)**"));
+    assert!(md.contains("`anthropic` (2 reqs)"));
+    assert!(md.contains("`groq` (1 req)"));
+    assert!(!md.contains("1 reqs"));
     assert!(!md.contains('\u{2014}'));
 
     let svg = render_svg_card(&all, None, None, &rate);

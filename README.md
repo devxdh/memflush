@@ -82,19 +82,19 @@ cp target/release/mfl ~/.local/bin/mfl
 Start the background user service and configure detected API-key agents in one command:
 
 ```bash
-mfl setup --start
+mfl init
 ```
 
 Or target one agent and upstream directly:
 
 ```bash
-mfl setup claude --upstream anthropic --start
-mfl setup codex --upstream openai --env-key OPENAI_API_KEY
-mfl setup opencode --upstream groq --env-key GROQ_API_KEY --model openai/gpt-oss-20b
-mfl setup pi --upstream openrouter --env-key OPENROUTER_API_KEY
+mfl init claude --upstream anthropic
+mfl init codex --upstream openai --env-key OPENAI_API_KEY
+mfl init opencode --upstream groq --env-key GROQ_API_KEY --model openai/gpt-oss-20b
+mfl init pi --upstream openrouter --env-key OPENROUTER_API_KEY
 ```
 
-You can also opt into auto-setup during install with `MEMFLUSH_SETUP=1`. Restart your agent afterward. Every modified config gets a timestamped `.bak.<UTC>` backup before editing, and `mfl uninstall` reverts cleanly.
+(`mfl setup` and `--start` remain supported as aliases; pass `--no-start` to patch configs without installing a background service.) You can also opt into auto-setup during install with `MEMFLUSH_SETUP=1`. Restart your agent afterward. Every modified config gets a timestamped `.bak.<UTC>` backup before editing, and `mfl uninstall` reverts cleanly.
 
 ---
 
@@ -195,13 +195,14 @@ Every config file stores environment variable references only (`$ENV_VAR`, `${EN
 
 ## Commands
 
-Most users only need three commands: `setup`, `smoke`, and `stats`.
+Most users only need three commands: `init`, `smoke`, and `stats`.
 
 | Command | What it does | Handy flags |
 | :--- | :--- | :--- |
-| `mfl setup` | Starts the local proxy and connects your detected API-key agents (creates backups first) | `--start`, `--dry-run`, `--yes`, `--upstream`, `--env-key`, `--model` |
+| `mfl init` | Starts the local proxy service and connects your detected API-key agents (alias: `mfl setup`) | `--no-start`, `--dry-run`, `--yes`, `--upstream`, `--env-key`, `--model` |
+| `mfl start` / `mfl stop` | Starts or stops the background proxy service | `mfl service status` |
 | `mfl smoke` | Checks that the proxy and your real API keys work end to end | `--offline`, `--env-file .env`, `anthropic` / `groq` / `openai` |
-| `mfl stats` | Shows how much context you saved, cache hit rate, and estimated cost | `--since 7d`, `--rate sonnet`, `--share`, `--card`, `--svg`, `--json` |
+| `mfl stats` | Shows how much context you saved, cache hit rate, and cards | `--since 7d`, `--rate sonnet`, `--share`, `--card`, `--svg`, `--json` |
 | `mfl doctor` | Diagnoses port conflicts, missing API key env vars, and agent setup | `--port 8787` |
 | `mfl serve` | Runs the proxy in the foreground (useful for debugging) | `--port 8787`, `--bypass`, `--cliff-tokens 55000` |
 | `mfl service` | Manages the background service (`install`, `start`, `stop`, `status`, `uninstall`) | `--port 8787` |

@@ -53,7 +53,7 @@ impl Default for SetupArgs {
             dry_run: false,
             yes: false,
             skip_smoke: false,
-            start_service: false,
+            start_service: true,
             verbose: false,
             context_window: 128_000,
             max_tokens: 8_192,
@@ -232,7 +232,7 @@ pub fn run_setup(args: SetupArgs) -> Result<(), String> {
         None => {
             if found.is_empty() {
                 println!("No supported coding agents detected.");
-                println!("Specify one: mfl setup <claude|codex|pi|opencode|hermes|openclaw>");
+                println!("Specify one: mfl init <claude|codex|pi|opencode|hermes|openclaw>");
                 return Ok(());
             }
             println!("Detected agents:");
@@ -296,7 +296,7 @@ pub fn run_setup(args: SetupArgs) -> Result<(), String> {
                 );
             } else if !args.dry_run {
                 println!(
-                    "  {:<8} not running (start with: mfl setup --start)",
+                    "  {:<8} not running (start with: mfl start or mfl init)",
                     "proxy"
                 );
             }
@@ -410,9 +410,9 @@ pub fn run_setup(args: SetupArgs) -> Result<(), String> {
         if !missing_keys.is_empty() {
             println!("\nNext: export {}=... && mfl smoke", missing_keys[0]);
         } else if !present_keys.is_empty() {
-            println!("\nNext: mfl setup --start && mfl smoke");
+            println!("\nNext: mfl init && mfl smoke");
         } else {
-            println!("\nNext: mfl setup --start");
+            println!("\nNext: mfl init");
         }
         return Ok(());
     }
@@ -752,7 +752,7 @@ pub fn run_doctor(host_url: &str, no_color: bool) -> Result<(), String> {
         }
         Err(_) => {
             println!(
-                "  {} proxy: NOT RUNNING at {host_url} (run `mfl service install` or `mfl serve`)",
+                "  {} proxy: NOT RUNNING at {host_url} (run `mfl start` or `mfl init`)",
                 p.warn()
             );
             false
@@ -863,7 +863,7 @@ pub fn run_doctor(host_url: &str, no_color: bool) -> Result<(), String> {
 
     println!("\n{}Next steps:{}", p.bold, p.reset);
     if !proxy_up {
-        println!("  mfl setup --start        # start background service and wire detected agents");
+        println!("  mfl init                 # start background service and wire detected agents");
     }
     if any_key {
         println!("  mfl smoke                # verify local proxy + live TLS/SSE upstream");

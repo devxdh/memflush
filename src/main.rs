@@ -14,6 +14,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 const SUBCOMMANDS: &[&str] = &[
+    "init",
+    "start",
+    "stop",
     "serve",
     "service",
     "setup",
@@ -35,9 +38,11 @@ fn main() {
     }
 
     let res = match args[0].as_str() {
+        "init" | "setup" => cmd_setup(&args[1..]),
+        "start" => run_service("start", 8787, 55_000, 30),
+        "stop" => cmd_stop(),
         "serve" => cmd_serve(&args[1..]),
         "service" => cmd_service(&args[1..]),
-        "setup" => cmd_setup(&args[1..]),
         "smoke" => cmd_smoke(&args[1..]),
         "stats" => cmd_stats(&args[1..]),
         "doctor" => cmd_doctor(&args[1..]),
@@ -66,11 +71,20 @@ fn main() {
     }
 }
 
+fn cmd_stop() -> Result<(), String> {
+    run_service("stop", 8787, 55_000, 30)?;
+    println!(
+        "Note: configured agents still point to {DEFAULT_BASE_HOST_URL} (run `mfl start` to resume or `mfl uninstall` to revert configs)."
+    );
+    Ok(())
+}
+
 fn print_help() {
     println!(
         "memflush (mfl) {} - local HTTP proxy for API-key coding agents\n\n\
          Commands:\n  \
-           mfl setup [tool]      Connect your API-key agents (backs up configs first)\n  \
+           mfl init [tool]       Start proxy service and connect API-key agents\n  \
+           mfl start / mfl stop  Start or stop the background proxy service\n  \
            mfl smoke [provider]  Test local proxy and real API keys end to end\n  \
            mfl stats             View saved context, cache hit rate, and cards\n  \
            mfl doctor            Check port, API key env vars, and agent setup\n  \
@@ -79,9 +93,10 @@ fn print_help() {
            mfl uninstall [tool]  Revert config changes cleanly\n  \
            mfl --version         Print version\n\n\
          Quick start:\n  \
-           mfl setup --start     Start service and configure detected agents\n  \
+           mfl init              Start service and configure detected agents\n  \
            mfl smoke             Verify local proxy + any exported API key\n  \
            mfl stats --card      Export a shareable PNG/SVG stats card\n\n\
+         Alias: `mfl setup` is an alias for `mfl init`.\n\
          Run `mfl <command> --help` for flags and defaults.",
         env!("CARGO_PKG_VERSION")
     );
@@ -256,17 +271,20 @@ fn cmd_setup(args: &[String]) -> Result<(), String> {
             "--dry-run" => opts.dry_run = true,
             "-y" | "--yes" => opts.yes = true,
             "--start" => opts.start_service = true,
+            "--no-start" => opts.start_service = false,
             "--skip-smoke" => opts.skip_smoke = true,
             "--verbose" | "-v" => opts.verbose = true,
             "-h" | "--help" => {
                 println!(
-                    "Usage: mfl setup [claude|codex|pi|opencode|hermes|openclaw] [flags]\n  \
+                    "Usage: mfl init [claude|codex|pi|opencode|hermes|openclaw] [flags]\n  \
+                     (alias: `mfl setup`)\n  \
                      --upstream anthropic|openai|groq|openrouter\n  \
                      --env-key VAR_NAME          Env var name (never a raw key)\n  \
                      --model MODEL_ID\n  \
                      --provider-id ID            Default: memflush\n  \
                      --host-url URL              Default: {DEFAULT_BASE_HOST_URL}\n  \
-                     --start                     Install and start background user service if not running\n  \
+                     --no-start                  Configure agents without installing/starting the background service\n  \
+                     --start                     Backwards-compatible alias (enabled by default)\n  \
                      --dry-run                   Print planned changes without writing files\n  \
                      --yes, -y                   Configure all detected harnesses non-interactively\n  \
                      --skip-smoke                Skip live smoke probe\n  \

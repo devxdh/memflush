@@ -69,10 +69,10 @@ try {
     Write-Host "Installed $BinName to $InstalledBin"
 
     if ($env:MEMFLUSH_SETUP -eq '1') {
-        & $InstalledBin setup --yes
+        & $InstalledBin init --yes
     } else {
         Write-Host "Next steps:"
-        Write-Host "  mfl setup     # configure API-key coding agents"
+        Write-Host "  mfl init      # configure API-key coding agents and start proxy"
         Write-Host "  mfl smoke     # test local proxy and any exported API key"
         Write-Host "  mfl doctor    # verify proxy, env vars, and harness wiring"
     }

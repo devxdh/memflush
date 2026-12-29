@@ -593,9 +593,14 @@ pub fn render_share_card(
         None => String::new(),
     };
 
+    let req_word = if stats.requests == 1 {
+        "request"
+    } else {
+        "requests"
+    };
     let mut out = format!(
         "{heading}\n\
-         {} requests | {} -> {} (**{:.1}%** payload cut, ~{} tokens trimmed across turns)\n\
+         {} {req_word} | {} -> {} (**{:.1}%** payload cut, ~{} tokens trimmed across turns)\n\
          Flushes: {} ({} free) | Sticky turns: {} | Tokens evicted: {} | Fail-opens: {}{cache_part}\n\
          Est. net savings: {usd_str} (@ {}, ${:.2}/1M cache, ${:.2}/1M fresh)\n",
         fmt_count(stats.requests),
@@ -617,7 +622,10 @@ pub fn render_share_card(
             .by_provider
             .iter()
             .take(4)
-            .map(|pr| format!("`{}` ({} reqs)", pr.provider, fmt_count(pr.requests)))
+            .map(|pr| {
+                let unit = if pr.requests == 1 { "req" } else { "reqs" };
+                format!("`{}` ({} {unit})", pr.provider, fmt_count(pr.requests))
+            })
             .collect();
         out.push_str(&format!("Providers: {}\n", parts.join(", ")));
     }
