@@ -56,8 +56,11 @@ Pick whichever method you already use:
 # Linux & macOS (SHA-256 verified release binary)
 curl -fsSL https://raw.githubusercontent.com/devxdh/memflush/main/install.sh | bash
 
-# Rust (Cargo from GitHub)
-cargo install --git https://github.com/devxdh/memflush.git --tag v0.2.0 --locked
+# Rust (crates.io)
+cargo install memflush
+
+# Or directly from GitHub tag
+cargo install --git https://github.com/devxdh/memflush.git --tag v0.3.0 --locked
 ```
 
 ```powershell
@@ -180,7 +183,7 @@ When forwarding to `https://api.groq.com/openai/v1`, `memflush` never injects `l
 
 ## Supported agents
 
-| Agent | Config file | What `mfl setup` writes |
+| Agent | Config file | What `mfl init` writes |
 | :--- | :--- | :--- |
 | **Claude Code** | `~/.claude/settings.json` | Sets `env.ANTHROPIC_BASE_URL` to `http://127.0.0.1:8787` (no `/v1`; Claude Code appends `/v1/messages`). Preserves existing `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY`, never sets both, and keeps existing `hooks`. |
 | **OpenAI Codex CLI** (`v0.95.0+`) | `~/.codex/config.toml` | Sets `model_provider = "memflush"` and `[model_providers.memflush]` with `wire_api = "responses"` (`"chat"` was removed in Codex 0.95.0) and `env_key`. Refuses reserved ids (`openai`, `ollama`, `lmstudio`), keeps `model_context_window` and `model_auto_compact_token_limit`, and never touches `~/.codex/auth.json`. |

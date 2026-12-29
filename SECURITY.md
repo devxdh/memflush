@@ -2,12 +2,12 @@
 
 ## Supported Versions
 
-Only the latest `0.1.x` release of `memflush` receives security updates.
+Only the latest `0.3.x` release of `memflush` (`mfl`) receives security updates.
 
 | Version | Supported |
 | :--- | :--- |
-| `0.1.x` (latest) | Yes |
-| `< 0.1.0` | No |
+| `0.3.x` (latest) | Yes |
+| `< 0.3.0` | No |
 
 ---
 

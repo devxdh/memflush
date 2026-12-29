@@ -7,17 +7,21 @@ This document is the source of truth for contributors, code reviewers, and AI co
 ## 1. Repository Topology
 
 ```text
-Cargo.toml                    # Package `memflush`, binary `memflush`, zero Python/ML/tokio
+Cargo.toml                    # Package `memflush`, binary `mfl`, zero Python/ML/tokio
 src/
   lib.rs                      # Library root exposing modules for integration tests
-  main.rs                     # CLI entrypoint: serve | service | setup | doctor | uninstall
+  main.rs                     # CLI entrypoint: init | start | stop | serve | service | setup | smoke | stats | doctor | uninstall
   mask.rs                     # Deterministic masking engine, sticky stub map, cooldown gate, ROI math
   proxy.rs                    # Stdlib TcpListener HTTP/1.1 server + ureq/rustls forwarding + SSE streaming
   config.rs                   # Harness detection, .bak backups, rollback manifest, JSON/TOML/YAML patchers
-  setup.rs                    # `mfl setup`, `mfl service`, `mfl doctor`, `mfl uninstall`
+  setup.rs                    # `mfl init`, `mfl smoke`, `mfl stats`, `mfl service`, `mfl doctor`, `mfl uninstall`
+  stats.rs                    # Local stats.tsv ledger, terminal/Markdown/JSON summaries, SVG/PNG cards
+  ui.rs                       # Terminal color palette (NO_COLOR aware) and typo suggestions
 tests/
   config_patchers.rs          # Unit tests for all 6 harness patchers, unpatchers, and safety guards
   proxy_contracts.rs          # Loopback contract tests for all 3 wire paths, SSE, Groq rules, cooldown, 404/405/413
+  stats_and_cli.rs            # Stats ledger, rate/since parsing, SVG/Markdown cards, and offline smoke tests
+  production_reliability.rs   # Concurrency, fail-open, 400/413/502, disk reload, and end-to-end `mfl` binary tests
 install.sh / install.ps1      # SHA-256 verified installers for Linux/macOS and Windows
 .github/workflows/
   ci.yml                      # Multi-OS fmt, clippy, bash -n install.sh, static musl smoke, cargo test --locked
