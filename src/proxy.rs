@@ -614,6 +614,13 @@ impl ProxyServer {
 
         let mut prompt_tokens = 0usize;
         let mut cached_tokens = 0usize;
+        let ev_name = if did_fail_open {
+            "fail_open"
+        } else if matches!(route.mode, RouteMode::Passthrough) {
+            "passthrough"
+        } else {
+            mask_event.as_str()
+        };
 
         if is_sse {
             write!(stream, "HTTP/1.1 {status} {reason}\r\n")?;
@@ -654,8 +661,6 @@ impl ProxyServer {
                 write!(stream, "\r\n")?;
                 stream.flush()?;
             }
-            write!(stream, "0\r\n\r\n")?;
-            stream.flush()?;
 
             if let Some(p) = usage_provider {
                 let (pt_t, ct_t) = extract_usage(p, &tail);
@@ -670,6 +675,27 @@ impl ProxyServer {
                 self.core
                     .record_usage(&sess_key, prompt_tokens, cached_tokens);
             }
+
+            // Record stats before sending the terminal chunk so readers inspecting
+            // `stats.tsv` immediately after EOF never race the writer thread.
+            if let Some(ref stats_path) = self.stats_path {
+                let _ = record_event_to_path(
+                    stats_path,
+                    &StatEvent {
+                        provider: provider_label,
+                        event: ev_name,
+                        raw_bytes,
+                        out_bytes,
+                        evicted_tokens,
+                        suffix_busted,
+                        prompt_tokens,
+                        cached_tokens,
+                    },
+                );
+            }
+
+            write!(stream, "0\r\n\r\n")?;
+            stream.flush()?;
         } else {
             let mut body = Vec::new();
             resp.body_mut().as_reader().read_to_end(&mut body)?;
@@ -679,6 +705,24 @@ impl ProxyServer {
                 prompt_tokens = pt;
                 cached_tokens = ct;
                 self.core.record_usage(&sess_key, pt, ct);
+            }
+
+            // Record stats before flushing the response so callers that inspect
+            // `stats.tsv` right after receiving HTTP 200 never see a stale row count.
+            if let Some(ref stats_path) = self.stats_path {
+                let _ = record_event_to_path(
+                    stats_path,
+                    &StatEvent {
+                        provider: provider_label,
+                        event: ev_name,
+                        raw_bytes,
+                        out_bytes,
+                        evicted_tokens,
+                        suffix_busted,
+                        prompt_tokens,
+                        cached_tokens,
+                    },
+                );
             }
 
             write!(stream, "HTTP/1.1 {status} {reason}\r\n")?;
@@ -692,29 +736,6 @@ impl ProxyServer {
             )?;
             stream.write_all(&body)?;
             stream.flush()?;
-        }
-
-        if let Some(ref stats_path) = self.stats_path {
-            let ev_name = if did_fail_open {
-                "fail_open"
-            } else if matches!(route.mode, RouteMode::Passthrough) {
-                "passthrough"
-            } else {
-                mask_event.as_str()
-            };
-            let _ = record_event_to_path(
-                stats_path,
-                &StatEvent {
-                    provider: provider_label,
-                    event: ev_name,
-                    raw_bytes,
-                    out_bytes,
-                    evicted_tokens,
-                    suffix_busted,
-                    prompt_tokens,
-                    cached_tokens,
-                },
-            );
         }
 
         Ok(())
