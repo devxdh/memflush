@@ -1,7 +1,7 @@
 //! Command-line entrypoint for `mfl` (package `memflush`).
 //!
 //! Parses subcommands (`init`, `start`, `stop`, `smoke`, `stats`, `doctor`,
-//! `serve`, `service`, `uninstall`, and legacy alias `setup`) with zero heavy
+//! `serve`, `service`, `update`, `uninstall`, and legacy alias `setup`) with zero heavy
 //! CLI framework dependencies.
 
 use memflush::config::{DEFAULT_BASE_HOST_URL, Harness, Upstream};
@@ -16,6 +16,7 @@ use memflush::setup::{
 };
 use memflush::stats::{default_stats_path, parse_rate_spec, parse_since_secs};
 use memflush::ui::did_you_mean;
+use memflush::update::{check_and_notify, run_background_check, run_update};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -29,6 +30,8 @@ const SUBCOMMANDS: &[&str] = &[
     "smoke",
     "stats",
     "doctor",
+    "update",
+    "upgrade",
     "uninstall",
     "version",
     "help",
@@ -52,6 +55,11 @@ fn main() {
         "smoke" => cmd_smoke(&args[1..]),
         "stats" => cmd_stats(&args[1..]),
         "doctor" => cmd_doctor(&args[1..]),
+        "update" | "upgrade" => run_update(&args[1..]),
+        "__check-update" => {
+            let _ = run_background_check();
+            Ok(())
+        }
         "uninstall" => cmd_uninstall(&args[1..]),
         "-v" | "--version" | "version" => {
             println!("mfl {}", env!("CARGO_PKG_VERSION"));
@@ -96,6 +104,7 @@ fn print_help() {
            mfl doctor            Check port, API key env vars, and agent setup\n  \
            mfl serve             Run proxy in foreground on 127.0.0.1:8787\n  \
            mfl service <action>  Manage background service (install|start|stop|status|uninstall)\n  \
+           mfl update            Update mfl via Homebrew, Cargo, or installer script\n  \
            mfl uninstall [tool]  Revert config changes cleanly\n  \
            mfl --version         Print version\n\n\
          Quick start:\n  \
@@ -413,6 +422,9 @@ fn cmd_stats(args: &[String]) -> Result<(), String> {
         }
         i += 1;
     }
+    if !opts.json && !opts.share && !opts.reset {
+        check_and_notify(false);
+    }
     run_stats(opts)
 }
 
@@ -440,6 +452,7 @@ fn cmd_doctor(args: &[String]) -> Result<(), String> {
         }
         i += 1;
     }
+    check_and_notify(false);
     run_doctor(&host_url, no_color)
 }
 

@@ -27,13 +27,14 @@ rustfmt.toml                  # Pins edition=2024 and fn_params_layout=Tall to m
 Makefile                      # Developer shortcuts: check, fmt, lint, doc, test, build, smoke
 src/
   lib.rs                      # Library root exposing modules for integration tests
-  main.rs                     # CLI entrypoint: init | start | stop | serve | service | setup | smoke | stats | doctor | uninstall
+  main.rs                     # CLI entrypoint: init | start | stop | serve | service | setup | smoke | stats | doctor | update | uninstall
   mask.rs                     # Deterministic masking engine, sticky stub map, cooldown gate, ROI math
   proxy.rs                    # Stdlib TcpListener HTTP/1.1 proxy + ureq/rustls forwarding + SSE streaming
   config.rs                   # Harness detection, .bak.<UTC> backups, rollback manifest, JSON/TOML/YAML patchers
   setup.rs                    # `mfl init`, `mfl smoke`, `mfl stats`, `mfl service`, `mfl doctor`, `mfl uninstall`
   stats.rs                    # Local stats.tsv ledger, terminal/Markdown/JSON summaries, SVG/PNG cards
   ui.rs                       # Terminal color palette (NO_COLOR aware) and Levenshtein typo hints
+  update.rs                   # `mfl update` installer detection, service restart, and 24h release check
 tests/
   config_patchers.rs          # Unit tests for all 6 harness patchers, unpatchers, and safety guards
   proxy_contracts.rs          # Loopback contract tests for all 3 wire paths, SSE, Groq rules, cooldown, 400/404/405/413

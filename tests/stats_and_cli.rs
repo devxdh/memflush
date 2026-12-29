@@ -151,3 +151,99 @@ fn smoke_offline_self_check_passes_with_ephemeral_proxy() {
     };
     run_smoke(args).unwrap();
 }
+
+#[test]
+fn update_check_semver_cache_rate_limit_and_install_detection() {
+    use memflush::update::{
+        NOTIFY_INTERVAL_SECS, UpdateState, detect_install_method, format_notice, is_newer_version,
+        maybe_build_notice, parse_semver, read_state, write_state,
+    };
+    use std::path::Path;
+
+    // SemVer parsing and comparison (including multi-digit minor/patch and pre-releases).
+    assert_eq!(parse_semver("v1.2.3"), Some((1, 2, 3)));
+    assert_eq!(parse_semver("0.10.0"), Some((0, 10, 0)));
+    assert_eq!(parse_semver("1.2.3-rc.1"), None);
+    assert_eq!(parse_semver("1.2"), None);
+    assert!(is_newer_version("0.9.9", "0.10.0"));
+    assert!(is_newer_version("0.4.0", "v0.5.0"));
+    assert!(!is_newer_version("0.4.0", "0.4.0"));
+    assert!(!is_newer_version("1.2.0", "1.1.9"));
+    assert!(!is_newer_version("1.0.0", "1.0.1-beta.1"));
+
+    // Exact notice format without em-dashes.
+    let notice = format_notice("v0.5.0", "0.4.0");
+    assert_eq!(
+        notice,
+        "[mfl: v0.5.0 available (current: v0.4.0) - run `mfl update`]"
+    );
+    assert!(!notice.contains('\u{2014}'));
+
+    // Rate limiting vs always-show on doctor/stats.
+    let state = UpdateState {
+        last_checked_unix: 1_000,
+        latest_version: Some("0.5.0".to_string()),
+        last_notified_unix: 1_000,
+    };
+    assert!(maybe_build_notice(&state, "0.4.0", 1_060, true).is_none());
+    assert!(maybe_build_notice(&state, "0.4.0", 1_060, false).is_some());
+    assert!(maybe_build_notice(&state, "0.4.0", 1_000 + NOTIFY_INTERVAL_SECS, true).is_some());
+    assert!(maybe_build_notice(&state, "0.5.0", 1_000 + NOTIFY_INTERVAL_SECS, false).is_none());
+
+    // Atomic JSON persistence round-trip and malformed input guard.
+    let dir = temp_file("update-state");
+    let path = dir.join("memflush").join("update.json");
+    write_state(&path, &state).unwrap();
+    assert_eq!(read_state(&path), Some(state));
+    std::fs::write(&path, "{broken").unwrap();
+    assert_eq!(read_state(&path), None);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Install method detection across Homebrew, Cargo, and installer script fallback.
+    let brew = detect_install_method(Path::new("/opt/homebrew/Cellar/mfl/0.4.0/bin/mfl"));
+    assert_eq!(brew.label, "Homebrew");
+    assert_eq!(brew.program, "brew");
+    assert_eq!(brew.args, vec!["upgrade", "devxdh/tap/mfl"]);
+
+    let cargo = detect_install_method(Path::new("/home/dev/.cargo/bin/mfl"));
+    assert_eq!(cargo.label, "Cargo");
+    assert_eq!(cargo.program, "cargo");
+    assert_eq!(cargo.args, vec!["install", "memflush", "--locked"]);
+
+    let script = detect_install_method(Path::new("/home/dev/.local/bin/mfl"));
+    #[cfg(unix)]
+    assert_eq!(script.label, "install.sh");
+    #[cfg(not(unix))]
+    assert_eq!(script.label, "install.ps1");
+}
+
+#[test]
+fn cli_update_dry_run_help_and_typo_hint() {
+    use std::process::Command;
+
+    let bin = env!("CARGO_BIN_EXE_mfl");
+
+    let dry = Command::new(bin)
+        .args(["update", "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(dry.status.success());
+    let dry_out = String::from_utf8(dry.stdout).unwrap();
+    assert!(dry_out.contains("[dry-run] detected "));
+
+    let help = Command::new(bin)
+        .args(["upgrade", "--help"])
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    let help_out = String::from_utf8(help.stdout).unwrap();
+    assert!(help_out.contains("Usage: mfl update"));
+
+    let bad = Command::new(bin)
+        .args(["update", "--dryrun"])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+    let bad_err = String::from_utf8(bad.stderr).unwrap();
+    assert!(bad_err.contains("--dry-run"));
+}

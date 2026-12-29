@@ -26,13 +26,14 @@ cargo build --release --locked
 
 | Path | Responsibility |
 | :--- | :--- |
-| `src/main.rs` | CLI entrypoint (`setup`, `smoke`, `stats`, `doctor`, `serve`, `service`, `uninstall`) |
+| `src/main.rs` | CLI entrypoint (`init`, `start`, `stop`, `setup`, `smoke`, `stats`, `doctor`, `serve`, `service`, `update`, `uninstall`) |
 | `src/mask.rs` | Deterministic masking engine, sticky stub map, cooldown gate, ROI math |
 | `src/proxy.rs` | Stdlib `TcpListener` HTTP/1.1 server, `ureq`/`rustls` forwarding, SSE chunked streaming |
 | `src/config.rs` | Harness detection, `.bak.<UTC>` backups, rollback manifest, JSON/TOML/YAML patchers |
 | `src/setup.rs` | `setup`, `smoke`, `stats`, `doctor`, `service`, and `uninstall` workflows |
 | `src/stats.rs` | Local `stats.tsv` ledger, terminal/Markdown/JSON summaries, dependency-free SVG/PNG cards |
 | `src/ui.rs` | Terminal color palette (`NO_COLOR` aware) and typo suggestions |
+| `src/update.rs` | `mfl update` installer detection, service restart, and cached 24h release check |
 | `tests/*.rs` | Offline patcher tests, loopback proxy contract tests, and CLI/stats/smoke tests |
 
 ---

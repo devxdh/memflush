@@ -218,6 +218,7 @@ Most users only need three commands: `init`, `smoke`, and `stats`.
 | `mfl doctor` | Diagnoses port conflicts, missing API key env vars, and agent setup | `--port 8787` |
 | `mfl serve` | Runs the proxy in the foreground (useful for debugging) | `--port 8787`, `--bypass`, `--cliff-tokens 55000` |
 | `mfl service` | Manages the background service (`install`, `start`, `stop`, `status`, `uninstall`) | `--port 8787` |
+| `mfl update` | Updates `mfl` via Homebrew, Cargo, or the installer script (alias: `mfl upgrade`) | `--dry-run`, `--no-restart` |
 | `mfl uninstall` | Cleanly removes `memflush` from your agent configs | `--all`, `--restore-backup` |
 
 Run `mfl <command> --help` anytime to see every option for a single command.

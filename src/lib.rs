@@ -13,6 +13,7 @@
 //! - [`setup`]: user workflows for `mfl init`, `mfl smoke`, `mfl stats`, `mfl doctor`, and `mfl uninstall`.
 //! - [`stats`]: private `stats.tsv` ledger, summaries, and shareable SVG/PNG cards.
 //! - [`ui`]: `NO_COLOR`-aware terminal palette and typo suggestions.
+//! - [`update`]: `mfl update` installer detection and cached background release checks.
 
 pub mod config;
 pub mod mask;
@@ -20,3 +21,4 @@ pub mod proxy;
 pub mod setup;
 pub mod stats;
 pub mod ui;
+pub mod update;
