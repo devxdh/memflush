@@ -1,0 +1,26 @@
+[package]
+name = "memflush"
+version = "0.1.0"
+edition = "2024"
+description = "Lightweight local HTTP proxy that caps coding-agent context growth with baseline masking and cooldown-gated cliff flushes."
+license = "MIT"
+repository = "https://github.com/devxdh/memflush"
+homepage = "https://github.com/devxdh/memflush"
+
+[[bin]]
+name = "memflush"
+path = "src/main.rs"
+
+[dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+toml_edit = "0.25"
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
